@@ -352,10 +352,11 @@ function printEmployeeCard(id) {
   if (!e) return;
   const w = window.open("", "_blank", "width=520,height=700");
   if (!w) { showMessage("#hrMessage", "Allow pop-ups to print employee ID cards."); return; }
-  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:340px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:24px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:16px 0;color:#ff7a00}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div><div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p></div><script>window.onload=()=>window.print()<\\/script></body></html>');
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:340px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:24px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:16px 0;color:#ff7a00}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div><div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p></div><script>window.onload=()=>window.print()</script></body></html>');
   w.document.close();
 }
-\nasync function loadPortal() {
+
+async function loadPortal() {
   if (!$("#portalTitle")) return;
   try {
     const identity = await api("/api/auth/me");
@@ -383,7 +384,9 @@ function printEmployeeCard(id) {
       escapeHtml(action.description) + "</p></div>"
     ).join("");
 
-    const role = user.role;\n    if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeAttendanceCard").classList.remove("hidden"); await loadMyAttendance(); }\n    if (role === "headquarters") { $("#hqHrCard").classList.remove("hidden"); await loadHrOverview(); }
+    const role = user.role;
+    if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeAttendanceCard").classList.remove("hidden"); await loadMyAttendance(); }
+    if (role === "headquarters") { $("#hqHrCard").classList.remove("hidden"); await loadHrOverview(); }
     if (["headquarters", "manager"].includes(role)) $("#createUserCard").classList.remove("hidden");
     if (role === "manager") {
       $("#newRole").innerHTML = '<option value="staff">Branch staff</option>';
@@ -449,6 +452,7 @@ $("#createUserForm")?.addEventListener("submit", async event => {
         email: $("#newEmail").value,
         password: $("#newPassword").value,
         role: $("#newRole").value,
+        monthlySalary: $("#newSalary").value,
         branchName: $("#newBranch").value
       })
     });
