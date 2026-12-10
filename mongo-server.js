@@ -532,12 +532,14 @@ app.post("/api/portal/users", permit("headquarters", "manager"), async (req, res
     }
     const branch = actor.role === "manager" ? actor.branchName : cleanText(branchName, 100);
     if (!branch) return res.status(400).json({ error: "Branch name is required." });
+    const salaryInput = Number(req.body?.monthlySalary || 0);
+    if (!Number.isFinite(salaryInput) || salaryInput < 0 || salaryInput > 10000000) return res.status(400).json({ error: "Monthly salary must be between ₹0 and ₹1 crore." });
     const photoData = cleanText(req.body?.photoData, 1500000);
     if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoData) || photoData.length > 1400000) return res.status(400).json({ error: "Upload a clear JPG, PNG or WebP employee photo under 1 MB." });
     const document = {
       name: name.trim(), email: normalizedEmail,
       passwordHash: await bcrypt.hash(password, 12),
-      role, branchName: branch, employeeCode: employeeCode(), monthlySalaryPaise: Math.max(0, Math.round(Number(req.body?.monthlySalary || 0) * 100)),
+      role, branchName: branch, employeeCode: employeeCode(), monthlySalaryPaise: Math.round(salaryInput * 100),
       profilePhotoData: photoData, employeeAccountStatus: "pending", leaveBalanceDays: 12,
       isActive: true, createdAt: new Date()
     };
@@ -1529,15 +1531,49 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
   } catch (error) { res.status(500).json({ error: "Could not generate payroll." }); }
 });
 app.patch("/api/hr/payroll/:id/pay", permit("headquarters"), async (req, res) => {
+  let creditedAccount = null, salaryTransactionId = null, claimedPayroll = null;
   try {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid payroll record." });
     const reference = cleanText(req.body?.reference, 80);
     if (!reference) return res.status(400).json({ error: "Enter payout reference or voucher number." });
-    const result = await payrollRecords().updateOne({ _id: new ObjectId(req.params.id), status: "pending" }, { $set: { status: "paid", payoutReference: reference, paidAt: new Date(), paidBy: req.session.user.email } });
-    if (!result.modifiedCount) return res.status(409).json({ error: "Payroll already paid or not found." });
-    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference);
-    res.json({ ok: true });
-  } catch (error) { res.status(500).json({ error: "Could not record payout." }); }
+    claimedPayroll = await payrollRecords().findOneAndUpdate(
+      { _id: new ObjectId(req.params.id), status: "pending" },
+      { $set: { status: "processing", payoutReference: reference, processingBy: req.session.user.email, processingAt: new Date() } },
+      { returnDocument: "after" }
+    );
+    if (!claimedPayroll) return res.status(409).json({ error: "Payroll already paid or not found." });
+    const account = await bankAccounts().findOne({ userId: claimedPayroll.userId, employeeAccount: true, status: "active" });
+    if (!account) {
+      await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } });
+      claimedPayroll = null;
+      return res.status(409).json({ error: "HQ-approved employee salary account is not available." });
+    }
+    const amountPaise = Number(claimedPayroll.payablePaise || 0);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise < 0) throw new Error("Invalid payroll amount.");
+    salaryTransactionId = randomUUID();
+    await bankTransactions().insertOne({
+      transferId: salaryTransactionId, accountId: account._id, userId: claimedPayroll.userId,
+      direction: "credit", type: "SALARY_CREDIT", amountPaise, reference,
+      note: "Demo salary credit for " + claimedPayroll.monthKey, status: "completed",
+      createdAt: new Date(), actorEmail: req.session.user.email
+    });
+    const balanceUpdate = await bankAccounts().updateOne({ _id: account._id, status: "active" }, { $inc: { balancePaise: amountPaise }, $set: { updatedAt: new Date() } });
+    if (!balanceUpdate.modifiedCount) throw new Error("Could not credit employee demo account.");
+    creditedAccount = account._id;
+    const paid = await payrollRecords().updateOne(
+      { _id: claimedPayroll._id, status: "processing" },
+      { $set: { status: "paid", paidAt: new Date(), paidBy: req.session.user.email, salaryTransactionId }, $unset: { processingBy: "", processingAt: "" } }
+    );
+    if (!paid.modifiedCount) throw new Error("Could not complete payroll record.");
+    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account");
+    claimedPayroll = null;
+    res.json({ ok: true, creditedAmount: inr(amountPaise), accountNumber: account.accountNumber });
+  } catch (error) {
+    if (salaryTransactionId) await bankTransactions().deleteOne({ transferId: salaryTransactionId }).catch(() => {});
+    if (creditedAccount && claimedPayroll) await bankAccounts().updateOne({ _id: creditedAccount }, { $inc: { balancePaise: -Number(claimedPayroll.payablePaise || 0) } }).catch(() => {});
+    if (claimedPayroll) await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } }).catch(() => {});
+    res.status(500).json({ error: "Could not credit employee demo salary. Refresh before retrying." });
+  }
 });
 
 app.use("/api", (req, res) => res.status(404).json({ error: "API route not found." }));
