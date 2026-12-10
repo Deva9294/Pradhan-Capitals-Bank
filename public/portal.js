@@ -400,6 +400,7 @@ async function loadEmployeeSelfService() {
   $("#selfEmployeeCode").textContent = e.employeeCode || "Pending";
   $("#selfEmployeeAccount").textContent = data.account?.accountNumber || "Pending HQ approval";
   $("#selfEmployeeBalance").textContent = data.account ? "₹" + Number(data.account.balance).toLocaleString("en-IN", {minimumFractionDigits:2}) : "—";
+  $("#selfMonthlySalary").textContent = "₹" + Number(e.monthlySalary || 0).toLocaleString("en-IN", {minimumFractionDigits:2});
   $("#selfLeaveBalance").textContent = approved ? e.leaveBalanceDays + " days" : "—";
   $("#downloadMyIdCard").disabled = !approved;
   $("#applyLeaveBtn").disabled = !approved;
