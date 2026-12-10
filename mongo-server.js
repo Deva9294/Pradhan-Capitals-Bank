@@ -619,6 +619,44 @@ app.get("/api/branch/passbook/:accountNumber", permit("staff", "manager", "branc
   } catch (error) { res.status(500).json({ error: "Could not load demo passbook." }); }
 });
 
+app.get("/api/branch/customers", permit("headquarters", "manager", "branch", "staff"), async (req, res) => {
+  try {
+    const query = cleanText(req.query?.q, 80);
+    if (query.length < 2) return res.status(400).json({ error: "Enter at least 2 characters to search customers." });
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\app.patch("/api/account-opening/:id/review", permit("staff"), async (req, res) => {");
+    const scope = req.session.user.role === "headquarters" ? {} : { branchName: req.session.user.branchName || "" };
+    const matches = await users().find({
+      ...scope, role: "customer",
+      $or: [
+        { name: { $regex: escaped, $options: "i" } },
+        { email: { $regex: escaped, $options: "i" } },
+        { mobile: { $regex: escaped, $options: "i" } }
+      ]
+    }, { projection: { passwordHash: 0 } }).sort({ createdAt: -1 }).limit(50).toArray();
+    const ids = matches.map(item => String(item._id));
+    const accounts = ids.length ? await bankAccounts().find({ userId: { $in: ids }, ...scope }).toArray() : [];
+    const accountByUser = new Map(accounts.map(item => [item.userId, item]));
+    res.set("Cache-Control", "no-store").json({
+      customers: matches.map(item => {
+        const account = accountByUser.get(String(item._id));
+        return {
+          id: String(item._id), name: item.name, email: item.email || "",
+          mobile: item.mobile || "", branchName: item.branchName || "",
+          customerType: item.manualWalkIn ? "Walk-in" : "Registered",
+          accountNumber: account?.accountNumber || "",
+          accountType: account?.accountType || "",
+          accountStatus: account?.status || "pending_approval",
+          demoBalance: account ? inr(account.balancePaise) : null,
+          createdAt: item.createdAt
+        };
+      }),
+      mode: "DEMO"
+    });
+  } catch (error) {
+    res.status(500).json({ error: "Could not search branch customer records." });
+  }
+});
+
 app.patch("/api/account-opening/:id/review", permit("staff"), async (req, res) => {
   try {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid application id." });
