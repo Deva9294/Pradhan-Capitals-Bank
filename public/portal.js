@@ -34,6 +34,30 @@ function formatDate(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
+async function employeePhotoData(file) {
+  if (!file) throw new Error("Select an employee photo.");
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("Photo must be JPG, PNG or WebP.");
+  const source = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read employee photo."));
+    reader.readAsDataURL(file);
+  });
+  const image = await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Invalid image file."));
+    img.src = source;
+  });
+  const scale = Math.min(1, 900 / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  const output = canvas.toDataURL("image/jpeg", 0.78);
+  if (output.length > 1400000) throw new Error("Photo is too large. Choose a smaller image.");
+  return output;
+}
 
 if ($("#loginRole")) {
   if (isEmployeeSelection) {
@@ -326,11 +350,11 @@ async function loadCashOperations() {
 async function loadMyAttendance() {
   const data = await api("/api/hr/my-attendance");
   $("#attendanceDate").textContent = data.dateKey;
-  $("#myEmployeeCode").textContent = data.employeeCode || "Assigning code…";
-  const a = data.attendance;
-  $("#myAttendanceStatus").textContent = !a ? "Not marked" : a.checkOutAt ? "Completed" : "Checked in";
-  $("#checkInBtn").disabled = !!a;
-  $("#checkOutBtn").disabled = !a || !!a.checkOutAt;
+  $("#myEmployeeCode").textContent = data.employeeCode || "Pending";
+  const a = data.attendance, approved = data.accountStatus === "approved";
+  $("#myAttendanceStatus").textContent = !approved ? "Waiting HQ approval" : !a ? "Not marked" : a.checkOutAt ? "Completed" : "Checked in";
+  $("#checkInBtn").disabled = !approved || !!a;
+  $("#checkOutBtn").disabled = !approved || !a || !!a.checkOutAt;
 }
 async function loadHrOverview() {
   const month = $("#hrMonth").value || new Date().toISOString().slice(0, 7);
@@ -338,21 +362,66 @@ async function loadHrOverview() {
   const data = await api("/api/hr/overview?month=" + encodeURIComponent(month));
   window.hrEmployees = data.employees;
   $("#hrEmployeeRows").innerHTML = data.employees.map(e =>
-    '<tr><td>' + escapeHtml(e.employeeCode) + '</td><td>' + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.role) + '</small></td><td>' + escapeHtml(e.branchName) + '</td><td><input class="hr-salary" type="number" min="0" step="0.01" data-id="' + escapeHtml(e.id) + '" value="' + Number(e.monthlySalary).toFixed(2) + '" style="width:110px"><button class="btn outline hr-save-salary" data-id="' + escapeHtml(e.id) + '" type="button">Save</button></td><td><button class="btn outline hr-id-card" data-id="' + escapeHtml(e.id) + '" type="button">Print ID</button></td></tr>'
-  ).join("") || '<tr><td colspan="5">No employees found.</td></tr>';
+    '<tr><td>' + escapeHtml(e.employeeCode) + '</td><td>' + (e.photoData ? '<img src="' + escapeHtml(e.photoData) + '" alt="Employee photo" style="width:42px;height:48px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px">' : '') + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.role) + '</small></td><td>' + escapeHtml(e.branchName) + '</td><td>' + escapeHtml(e.employeeAccountStatus || "pending") + '<br><small>' + escapeHtml(e.employeeAccountNumber || "No HQ account") + '</small></td><td><input class="hr-salary" type="number" min="0" step="0.01" data-id="' + escapeHtml(e.id) + '" value="' + Number(e.monthlySalary).toFixed(2) + '" style="width:110px"><button class="btn outline hr-save-salary" data-id="' + escapeHtml(e.id) + '" type="button">Save</button></td><td>' + (e.employeeAccountStatus === "approved" ? '<button class="btn outline hr-id-card" data-id="' + escapeHtml(e.id) + '" type="button">Download ID</button>' : "After approval") + '</td></tr>'
+  ).join("") || '<tr><td colspan="6">No employees found.</td></tr>';
   $("#hrAttendanceRows").innerHTML = data.attendance.map(a =>
     '<tr><td>' + escapeHtml(a.dateKey) + '</td><td>' + escapeHtml(a.employeeName) + '<br><small>' + escapeHtml(a.employeeCode) + '</small></td><td>' + escapeHtml(a.branchName) + '</td><td>' + escapeHtml(a.checkInAt ? formatDate(a.checkInAt) : "—") + '</td><td>' + escapeHtml(a.checkOutAt ? formatDate(a.checkOutAt) : "—") + '</td></tr>'
   ).join("") || '<tr><td colspan="5">No attendance entries for this month.</td></tr>';
   $("#hrPayrollRows").innerHTML = data.payroll.map(p =>
     '<tr><td>' + escapeHtml(p.employeeName) + '<br><small>' + escapeHtml(p.employeeCode) + '</small></td><td>' + p.presentDays + '</td><td>₹' + Number(p.payableAmount).toFixed(2) + '</td><td>' + escapeHtml(p.status) + '</td><td>' + (p.status === "pending" ? '<button class="btn hr-payroll-pay" data-id="' + escapeHtml(p.id) + '" type="button">Mark paid</button>' : escapeHtml(p.payoutReference || "Paid")) + '</td></tr>'
   ).join("") || '<tr><td colspan="5">Generate payroll for this month to calculate payouts.</td></tr>';
+  await Promise.all([loadEmployeeApprovals(), loadHrLeaves()]);
 }
 function printEmployeeCard(id) {
   const e = (window.hrEmployees || []).find(item => item.id === id);
-  if (!e) return;
+  if (!e || e.employeeAccountStatus !== "approved") return;
   const w = window.open("", "_blank", "width=520,height=700");
-  if (!w) { showMessage("#hrMessage", "Allow pop-ups to print employee ID cards."); return; }
-  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:340px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:24px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:16px 0;color:#ff7a00}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div><div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p></div><script>window.onload=()=>window.print()</script></body></html>');
+  if (!w) { showMessage("#hrMessage", "Allow pop-ups to download employee ID cards."); return; }
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:360px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:22px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:12px;color:#ff7a00}.photo{width:90px;height:105px;object-fit:cover;border-radius:8px;border:1px solid #ddd}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div>' + (e.photoData ? '<img class="photo" src="' + escapeHtml(e.photoData) + '">' : '') + '<div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>HQ Account:</b> ' + escapeHtml(e.employeeAccountNumber || "—") + '</p><p><b>Demo IFSC:</b> PCBD0000001</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p><button onclick="window.print()">Download / Print ID Card</button></div></body></html>');
+  w.document.close();
+}
+async function loadEmployeeApprovals() {
+  const data = await api("/api/hr/employee-approvals");
+  $("#employeeApprovalRows").innerHTML = (data.employees || []).map(e =>
+    '<tr><td>' + (e.photoData ? '<img src="' + escapeHtml(e.photoData) + '" alt="Employee photo" style="width:54px;height:64px;object-fit:cover;border-radius:6px"><br>' : '') + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.email) + '</small></td><td>' + escapeHtml(e.employeeCode) + '</td><td>' + escapeHtml(e.role) + '<br>' + escapeHtml(e.branchName) + '</td><td>₹' + Number(e.monthlySalary).toFixed(2) + '</td><td>' + escapeHtml(e.status) + (e.status === "approved" ? "" : ' <button class="btn employee-account-approve" data-id="' + escapeHtml(e.id) + '" type="button">Review & Approve</button>') + '</td></tr>'
+  ).join("") || '<tr><td colspan="5">No pending employee accounts.</td></tr>';
+}
+async function loadHrLeaves() {
+  const data = await api("/api/hr/leaves");
+  $("#hrLeaveRows").innerHTML = (data.leaves || []).filter(l => l.status === "pending").map(l =>
+    '<tr><td>' + escapeHtml(l.employeeName) + '<br><small>' + escapeHtml(l.employeeCode) + ' · ' + escapeHtml(l.role) + '</small></td><td>' + escapeHtml(l.fromDate) + ' to ' + escapeHtml(l.toDate) + '</td><td>' + l.days + '</td><td>' + escapeHtml(l.reason) + '</td><td><button class="btn hr-leave-decision" data-id="' + escapeHtml(l.id) + '" data-decision="approve" type="button">Approve</button> <button class="btn outline hr-leave-decision" data-id="' + escapeHtml(l.id) + '" data-decision="reject" type="button">Reject</button></td></tr>'
+  ).join("") || '<tr><td colspan="5">No pending leave requests.</td></tr>';
+}
+async function loadEmployeeSelfService() {
+  const data = await api("/api/hr/my-profile");
+  window.myEmployeeProfile = data;
+  const e = data.employee, approved = e.accountStatus === "approved";
+  $("#employeeApprovalNotice").textContent = approved ? "HQ approved your employee profile and opened your demo salary account at Head Office." : "Your profile is awaiting HQ photo/document review and employee account approval. Attendance, leave and ID card unlock after approval.";
+  $("#selfEmployeeCode").textContent = e.employeeCode || "Pending";
+  $("#selfEmployeeAccount").textContent = data.account?.accountNumber || "Pending HQ approval";
+  $("#selfEmployeeBalance").textContent = data.account ? "₹" + Number(data.account.balance).toLocaleString("en-IN", {minimumFractionDigits:2}) : "—";
+  $("#selfMonthlySalary").textContent = "₹" + Number(e.monthlySalary || 0).toLocaleString("en-IN", {minimumFractionDigits:2});
+  $("#selfLeaveBalance").textContent = approved ? e.leaveBalanceDays + " days" : "—";
+  $("#downloadMyIdCard").disabled = !approved;
+  $("#applyLeaveBtn").disabled = !approved;
+  $("#myLeaveRows").innerHTML = (data.leaves || []).map(l => '<tr><td>' + escapeHtml(l.fromDate) + ' to ' + escapeHtml(l.toDate) + '</td><td>' + l.days + '</td><td>' + escapeHtml(l.reason) + '</td><td>' + escapeHtml(l.status) + '</td></tr>').join("") || '<tr><td colspan="4">No leave requests.</td></tr>';
+  $("#mySalaryRows").innerHTML = (data.payroll || []).map(p => '<tr><td>' + escapeHtml(p.monthKey) + '</td><td>' + Number(p.payableAmount).toFixed(2) + '</td><td>' + escapeHtml(p.status) + '</td><td>' + (p.status === "paid" ? '<button class="btn outline salary-slip-download" data-id="' + escapeHtml(p.id) + '" type="button">Download slip</button>' : "Available after HQ payout") + '</td></tr>').join("") || '<tr><td colspan="4">No salary slips generated yet.</td></tr>';
+}
+function printMyEmployeeCard() {
+  const d = window.myEmployeeProfile, e = d?.employee;
+  if (!e || e.accountStatus !== "approved") return;
+  const w = window.open("", "_blank");
+  if (!w) return showMessage("#employeeLeaveMessage", "Allow pop-ups to download your ID card.");
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;padding:30px;background:#f1f5f9}.card{width:360px;margin:auto;padding:22px;border:2px solid #0a1b4d;border-radius:16px;text-align:center;background:white}.photo{width:90px;height:105px;object-fit:cover;border-radius:8px}.code{font-size:20px;color:#ff7a00;font-weight:bold}</style></head><body><div class="card"><h2>PRADHAN CAPITALS BANK</h2><small>EMPLOYEE IDENTITY CARD • DEMO</small><br>' + (e.photoData ? '<img class="photo" src="' + escapeHtml(e.photoData) + '">' : '') + '<div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><p>' + escapeHtml(e.branchName) + '</p><p>HQ Demo Account: ' + escapeHtml(d.account?.accountNumber || "—") + '</p><p>Demo IFSC: PCBD0000001</p><small>Simulation only — not an official identity document.</small><br><button onclick="window.print()">Download / Print</button></div></body></html>');
+  w.document.close();
+}
+function printMySalarySlip(id) {
+  const p = (window.myEmployeeProfile?.payroll || []).find(item => item.id === id);
+  const e = window.myEmployeeProfile?.employee, account = window.myEmployeeProfile?.account;
+  if (!p || p.status !== "paid" || !e) return;
+  const w = window.open("", "_blank");
+  if (!w) return showMessage("#employeeLeaveMessage", "Allow pop-ups to download salary slips.");
+  w.document.write('<!doctype html><html><head><title>Salary Slip ' + escapeHtml(p.monthKey) + '</title><style>body{font:14px Arial;padding:30px;color:#172033}.slip{max-width:680px;margin:auto;border:1px solid #0a1b4d;padding:28px}.notice{background:#fff4e5;padding:10px;margin:16px 0}</style></head><body><div class="slip"><h1>PRADHAN CAPITALS BANK</h1><h2>Employee Salary Slip — ' + escapeHtml(p.monthKey) + '</h2><p><b>Name:</b> ' + escapeHtml(e.name) + '</p><p><b>Employee ID:</b> ' + escapeHtml(e.employeeCode) + '</p><p><b>Role:</b> ' + escapeHtml(e.role) + '</p><p><b>HQ Demo Account:</b> ' + escapeHtml(account?.accountNumber || "—") + '</p><hr><h2>Net salary: ₹' + Number(p.payableAmount).toFixed(2) + '</h2><p>Status: PAID · Reference: ' + escapeHtml(p.payoutReference || "—") + '</p><p>Paid date: ' + escapeHtml(formatDate(p.paidAt)) + '</p><div class="notice">DEMO PAYROLL DOCUMENT ONLY — payout reference is recorded for demonstration and no real money transfer occurred.</div><button onclick="window.print()">Download / Print PDF</button></div></body></html>');
   w.document.close();
 }
 
@@ -387,6 +456,7 @@ async function loadPortal() {
     const role = user.role;
     if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeAttendanceCard").classList.remove("hidden"); await loadMyAttendance(); }
     if (role === "headquarters") { $("#hqHrCard").classList.remove("hidden"); await loadHrOverview(); }
+    if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeSelfServiceCard").classList.remove("hidden"); await loadEmployeeSelfService(); }
     if (["headquarters", "manager"].includes(role)) $("#createUserCard").classList.remove("hidden");
     if (role === "manager") {
       $("#newRole").innerHTML = '<option value="staff">Branch staff</option>';
@@ -453,10 +523,11 @@ $("#createUserForm")?.addEventListener("submit", async event => {
         password: $("#newPassword").value,
         role: $("#newRole").value,
         monthlySalary: $("#newSalary").value,
-        branchName: $("#newBranch").value
+        branchName: $("#newBranch").value,
+        photoData: await employeePhotoData($("#newEmployeePhoto").files[0])
       })
     });
-    showMessage("#createUserMessage", "Demo login created successfully.");
+    showMessage("#createUserMessage", "Employee login created. HQ review and employee account approval are pending.");
     event.target.reset();
     if (window.currentPortalRole === "manager") {
       $("#newBranch").value = $("#portalBranch").textContent;
@@ -820,6 +891,21 @@ $("#checkOutBtn")?.addEventListener("click", async () => {
   catch (error) { showMessage("#attendanceMessage", error.message); }
 });
 $("#refreshHr")?.addEventListener("click", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
+$("#refreshEmployeeSelf")?.addEventListener("click", () => loadEmployeeSelfService().catch(error => showMessage("#employeeLeaveMessage", error.message)));
+$("#downloadMyIdCard")?.addEventListener("click", printMyEmployeeCard);
+$("#employeeLeaveForm")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  try {
+    await api("/api/hr/my-leaves", { method: "POST", body: JSON.stringify({ fromDate: $("#leaveFrom").value, toDate: $("#leaveTo").value, reason: $("#leaveReason").value }) });
+    showMessage("#employeeLeaveMessage", "Leave request submitted to HQ.");
+    event.target.reset();
+    await loadEmployeeSelfService();
+  } catch (error) { showMessage("#employeeLeaveMessage", error.message); }
+});
+$("#mySalaryRows")?.addEventListener("click", event => {
+  const button = event.target.closest(".salary-slip-download");
+  if (button) printMySalarySlip(button.dataset.id);
+});
 $("#hrMonth")?.addEventListener("change", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
 $("#generatePayroll")?.addEventListener("click", async () => {
   try { const result = await api("/api/hr/payroll/generate", { method: "POST", body: JSON.stringify({ monthKey: $("#hrMonth").value }) }); showMessage("#hrMessage", result.message + " New records: " + result.created); await loadHrOverview(); }
@@ -830,6 +916,26 @@ document.addEventListener("click", async event => {
   const idButton = event.target.closest(".hr-id-card");
   const payButton = event.target.closest(".hr-payroll-pay");
   if (idButton) { printEmployeeCard(idButton.dataset.id); return; }
+  const employeeApprove = event.target.closest(".employee-account-approve");
+  const leaveDecision = event.target.closest(".hr-leave-decision");
+  if (employeeApprove) {
+    employeeApprove.disabled = true;
+    try {
+      const result = await api("/api/hr/employees/" + encodeURIComponent(employeeApprove.dataset.id) + "/approve-account", { method: "PATCH", body: "{}" });
+      showMessage("#hrMessage", "Employee approved. HQ demo account: " + result.accountNumber + " · " + result.ifsc);
+      await loadHrOverview();
+    } catch (error) { showMessage("#hrMessage", error.message); employeeApprove.disabled = false; }
+    return;
+  }
+  if (leaveDecision) {
+    leaveDecision.disabled = true;
+    try {
+      await api("/api/hr/leaves/" + encodeURIComponent(leaveDecision.dataset.id) + "/decision", { method: "PATCH", body: JSON.stringify({ decision: leaveDecision.dataset.decision }) });
+      showMessage("#hrMessage", "Leave decision saved.");
+      await loadHrLeaves();
+    } catch (error) { showMessage("#hrMessage", error.message); leaveDecision.disabled = false; }
+    return;
+  }
   if (salaryButton) {
     const input = document.querySelector('.hr-salary[data-id="' + CSS.escape(salaryButton.dataset.id) + '"]');
     try { await api("/api/hr/employees/" + encodeURIComponent(salaryButton.dataset.id) + "/salary", { method: "PATCH", body: JSON.stringify({ monthlySalary: input.value }) }); showMessage("#hrMessage", "Monthly salary saved."); await loadHrOverview(); }
@@ -838,7 +944,7 @@ document.addEventListener("click", async event => {
   if (payButton) {
     const reference = prompt("Enter payout reference / voucher number:");
     if (!reference) return;
-    try { await api("/api/hr/payroll/" + encodeURIComponent(payButton.dataset.id) + "/pay", { method: "PATCH", body: JSON.stringify({ reference }) }); showMessage("#hrMessage", "Payout recorded as paid."); await loadHrOverview(); }
+    try { await api("/api/hr/payroll/" + encodeURIComponent(payButton.dataset.id) + "/pay", { method: "PATCH", body: JSON.stringify({ reference }) }); showMessage("#hrMessage", "Salary marked paid and credited to the employee HQ demo account."); await loadHrOverview(); }
     catch (error) { showMessage("#hrMessage", error.message); }
   }
 });

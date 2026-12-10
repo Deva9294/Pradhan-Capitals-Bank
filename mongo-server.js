@@ -39,7 +39,7 @@ const clientPromise = client.connect();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(express.json({ limit: "32kb" }));
+app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: false, limit: "16kb" }));
 app.use("/api", rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: "draft-7", legacyHeaders: false }));
 app.use("/api", (req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
@@ -71,6 +71,7 @@ const cashOperations = () => db.collection("cash_operations");
 const beneficiaries = () => db.collection("demo_beneficiaries");
 const attendanceRecords = () => db.collection("employee_attendance");
 const payrollRecords = () => db.collection("employee_payroll");
+const leaveRequests = () => db.collection("employee_leave_requests");
 const fixedDeposits = () => db.collection("demo_fixed_deposits");
 const recurringDeposits = () => db.collection("demo_recurring_deposits");
 const loanApplications = () => db.collection("demo_loan_applications");
@@ -240,6 +241,8 @@ async function initialise() {
     beneficiaries().createIndex({ userId: 1, accountNumber: 1 }, { unique: true }),
     attendanceRecords().createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
     payrollRecords().createIndex({ userId: 1, monthKey: 1 }, { unique: true }),
+    leaveRequests().createIndex({ userId: 1, createdAt: -1 }),
+    leaveRequests().createIndex({ status: 1, createdAt: -1 }),
     users().createIndex({ employeeCode: 1 }, { unique: true, sparse: true }),
     fixedDeposits().createIndex({ userId: 1, status: 1, maturityAt: 1 }),
     recurringDeposits().createIndex({ userId: 1, status: 1, createdAt: -1 }),
@@ -529,16 +532,22 @@ app.post("/api/portal/users", permit("headquarters", "manager"), async (req, res
     }
     const branch = actor.role === "manager" ? actor.branchName : cleanText(branchName, 100);
     if (!branch) return res.status(400).json({ error: "Branch name is required." });
+    const salaryInput = Number(req.body?.monthlySalary || 0);
+    if (!Number.isFinite(salaryInput) || salaryInput < 0 || salaryInput > 10000000) return res.status(400).json({ error: "Monthly salary must be between ₹0 and ₹1 crore." });
+    const photoData = cleanText(req.body?.photoData, 1500000);
+    if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoData) || photoData.length > 1400000) return res.status(400).json({ error: "Upload a clear JPG, PNG or WebP employee photo under 1 MB." });
     const document = {
       name: name.trim(), email: normalizedEmail,
       passwordHash: await bcrypt.hash(password, 12),
-      role, branchName: branch, employeeCode: "PCB-EMP-" + Date.now().toString().slice(-8) + Math.floor(10 + Math.random() * 90), monthlySalaryPaise: Math.max(0, Math.round(Number(req.body?.monthlySalary || 0) * 100)), isActive: true, createdAt: new Date()
+      role, branchName: branch, employeeCode: employeeCode(), monthlySalaryPaise: Math.round(salaryInput * 100),
+      profilePhotoData: photoData, employeeAccountStatus: "pending", leaveBalanceDays: 12,
+      isActive: true, createdAt: new Date()
     };
     const result = await users().insertOne(document);
-    await audit(actor, "USER_CREATED", role + " demo login created for " + branch);
+    await audit(actor, "USER_CREATED", role + " demo login created for " + branch + " / pending HQ employee account approval");
     res.status(201).json({
       ok: true,
-      user: { id: String(result.insertedId), name: document.name, email: document.email, role, branch_name: branch, is_active: true }
+      user: { id: String(result.insertedId), name: document.name, email: document.email, role, branch_name: branch, employee_code: document.employeeCode, employee_account_status: "pending", is_active: true }
     });
   } catch (error) {
     res.status(error.code === 11000 ? 409 : 500).json({
@@ -1325,16 +1334,134 @@ function indiaDateKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 function employeeCode() {
-  return "PCB-EMP-" + Date.now().toString().slice(-8) + Math.floor(10 + Math.random() * 90);
+  return "PCB-EMP-" + Date.now().toString().slice(-8) + randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
 }
 const employeeRoles = ["branch", "manager", "staff", "cashier"];
+async function createEmployeeDemoAccount(employee, actor) {
+  const existing = await bankAccounts().findOne({ userId: String(employee._id) });
+  if (existing) return existing;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const accountNumber = String(Math.floor(100000000000 + Math.random() * 900000000000));
+    try {
+      await bankAccounts().insertOne({
+        userId: String(employee._id), accountNumber, accountType: "SALARY_DEMO",
+        balancePaise: 0, currency: "INR", branchName: "Head Office (HQ)",
+        ifscDemo: "PCBD0000001", status: "active", employeeAccount: true,
+        createdAt: new Date(), openedBy: actor.email
+      });
+      return await bankAccounts().findOne({ userId: String(employee._id) });
+    } catch (error) { if (error.code !== 11000) throw error; }
+  }
+  throw new Error("Could not allocate employee demo account number.");
+}
+app.get("/api/hr/employee-approvals", permit("headquarters"), async (req, res) => {
+  const pending = await users().find({ role: { $in: employeeRoles }, employeeAccountStatus: { $ne: "approved" } })
+    .sort({ createdAt: -1 }).limit(200).toArray();
+  res.json({ employees: pending.map(e => ({
+    id: String(e._id), name: e.name, email: e.email, role: e.role, branchName: e.branchName || "",
+    employeeCode: e.employeeCode || "", photoData: e.profilePhotoData || "", monthlySalary: inr(e.monthlySalaryPaise || 0),
+    status: e.employeeAccountStatus || "pending", createdAt: e.createdAt
+  })) });
+});
+app.patch("/api/hr/employees/:id/approve-account", permit("headquarters"), async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid employee." });
+    const employee = await users().findOne({ _id: new ObjectId(req.params.id), role: { $in: employeeRoles } });
+    if (!employee) return res.status(404).json({ error: "Employee not found." });
+    if (!employee.profilePhotoData) return res.status(400).json({ error: "Employee photo is required before approval." });
+    if (employee.employeeAccountStatus === "approved") return res.status(409).json({ error: "Employee account is already approved." });
+    const account = await createEmployeeDemoAccount(employee, req.session.user);
+    await users().updateOne({ _id: employee._id }, { $set: {
+      employeeAccountStatus: "approved", employeeAccountApprovedAt: new Date(),
+      employeeAccountApprovedBy: req.session.user.email, employeeAccountNumber: account.accountNumber,
+      leaveBalanceDays: Number(employee.leaveBalanceDays ?? 12)
+    } });
+    await audit(req.session.user, "EMPLOYEE_ACCOUNT_APPROVED", employee.employeeCode + " / " + account.accountNumber);
+    res.json({ ok: true, accountNumber: account.accountNumber, ifsc: "PCBD0000001", branchName: "Head Office (HQ)" });
+  } catch (error) { res.status(500).json({ error: "Could not approve employee account." }); }
+});
+app.get("/api/hr/my-profile", permit(...employeeRoles), async (req, res) => {
+  try {
+    const employee = await users().findOne({ _id: new ObjectId(req.session.user.id), role: { $in: employeeRoles } });
+    if (!employee) return res.status(404).json({ error: "Employee profile not found." });
+    const account = await bankAccounts().findOne({ userId: String(employee._id), employeeAccount: true });
+    const slips = await payrollRecords().find({ userId: String(employee._id) }).sort({ monthKey: -1 }).limit(24).toArray();
+    const leaves = await leaveRequests().find({ userId: String(employee._id) }).sort({ createdAt: -1 }).limit(30).toArray();
+    res.json({
+      employee: { name: employee.name, email: employee.email, role: employee.role, branchName: employee.branchName || "",
+        employeeCode: employee.employeeCode || "", photoData: employee.profilePhotoData || "",
+        accountStatus: employee.employeeAccountStatus || "pending", leaveBalanceDays: Number(employee.leaveBalanceDays ?? 12),
+        monthlySalary: inr(employee.monthlySalaryPaise || 0) },
+      account: account ? { accountNumber: account.accountNumber, ifsc: account.ifscDemo, branchName: account.branchName, balance: inr(account.balancePaise), status: account.status } : null,
+      payroll: slips.map(p => ({ id: String(p._id), monthKey: p.monthKey, payableAmount: inr(p.payablePaise), status: p.status, paidAt: p.paidAt || null, payoutReference: p.payoutReference || "" })),
+      leaves: leaves.map(l => ({ id: String(l._id), fromDate: l.fromDate, toDate: l.toDate, days: l.days, reason: l.reason, status: l.status, createdAt: l.createdAt }))
+    });
+  } catch (error) { res.status(500).json({ error: "Could not load employee self-service." }); }
+});
+app.post("/api/hr/my-leaves", permit(...employeeRoles), async (req, res) => {
+  try {
+    const fromDate = cleanText(req.body?.fromDate, 10), toDate = cleanText(req.body?.toDate, 10), reason = cleanText(req.body?.reason, 300);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || !reason) return res.status(400).json({ error: "Enter leave dates and reason." });
+    const start = new Date(fromDate + "T00:00:00Z"), end = new Date(toDate + "T00:00:00Z");
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start.toISOString().slice(0, 10) !== fromDate || end.toISOString().slice(0, 10) !== toDate) return res.status(400).json({ error: "Enter real calendar dates." });
+    const days = Math.round((end - start) / 86400000) + 1;
+    if (!Number.isFinite(days) || days < 1 || days > 60) return res.status(400).json({ error: "Leave date range must be between 1 and 60 days." });
+    const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
+    if (!employee || employee.employeeAccountStatus !== "approved") return res.status(403).json({ error: "Employee account must be HQ-approved before applying for leave." });
+    if (days > Number(employee.leaveBalanceDays ?? 12)) return res.status(400).json({ error: "Requested leave exceeds your available leave balance." });
+    const result = await leaveRequests().insertOne({ userId: String(employee._id), employeeName: employee.name, employeeCode: employee.employeeCode || "",
+      role: employee.role, branchName: employee.branchName || "", fromDate, toDate, days, reason, status: "pending", createdAt: new Date() });
+    await audit(req.session.user, "EMPLOYEE_LEAVE_APPLIED", fromDate + " to " + toDate);
+    res.status(201).json({ ok: true, id: String(result.insertedId) });
+  } catch (error) { res.status(500).json({ error: "Could not submit leave request." }); }
+});
+app.get("/api/hr/leaves", permit("headquarters"), async (req, res) => {
+  const items = await leaveRequests().find({}).sort({ createdAt: -1 }).limit(300).toArray();
+  res.json({ leaves: items.map(l => ({ id: String(l._id), employeeName: l.employeeName, employeeCode: l.employeeCode, role: l.role,
+    branchName: l.branchName, fromDate: l.fromDate, toDate: l.toDate, days: l.days, reason: l.reason, status: l.status })) });
+});
+app.patch("/api/hr/leaves/:id/decision", permit("headquarters"), async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid leave request." });
+    const decision = req.body?.decision;
+    if (!["approve", "reject"].includes(decision)) return res.status(400).json({ error: "Choose approve or reject." });
+    const leave = await leaveRequests().findOne({ _id: new ObjectId(req.params.id), status: "pending" });
+    if (!leave) return res.status(404).json({ error: "Pending leave request not found." });
+    const claimed = await leaveRequests().updateOne({ _id: leave._id, status: "pending" }, { $set: { status: "processing", decidedBy: req.session.user.email, decidedAt: new Date() } });
+    if (!claimed.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
+    if (decision === "approve") {
+      const employee = await users().findOne({ _id: new ObjectId(leave.userId) });
+      const balance = Number(employee?.leaveBalanceDays ?? 12);
+      if (leave.days > balance) {
+        await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
+        return res.status(409).json({ error: "Employee leave balance is no longer sufficient." });
+      }
+      const balanceUpdate = await users().updateOne({ _id: new ObjectId(leave.userId), leaveBalanceDays: { $gte: leave.days } }, { $inc: { leaveBalanceDays: -leave.days } });
+      if (!balanceUpdate.modifiedCount) {
+        await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
+        return res.status(409).json({ error: "Employee leave balance changed. Refresh and review again." });
+      }
+    }
+    const updated = await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: decision === "approve" ? "approved" : "rejected" } });
+    if (!updated.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
+    await audit(req.session.user, "EMPLOYEE_LEAVE_" + decision.toUpperCase(), leave.employeeCode + " / " + leave.fromDate);
+    res.json({ ok: true });
+  } catch (error) { res.status(500).json({ error: "Could not process leave request." }); }
+});
+app.patch("/api/hr/my-photo", permit(...employeeRoles), async (req, res) => {
+  const photoData = cleanText(req.body?.photoData, 1500000);
+  if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photoData) || photoData.length > 1400000) return res.status(400).json({ error: "Upload a JPG, PNG or WebP photo under 1 MB." });
+  await users().updateOne({ _id: new ObjectId(req.session.user.id) }, { $set: { profilePhotoData: photoData, updatedAt: new Date() } });
+  await audit(req.session.user, "EMPLOYEE_PHOTO_UPDATED", req.session.user.email);
+  res.json({ ok: true });
+});
 app.get("/api/hr/my-attendance", permit(...employeeRoles), async (req, res) => {
   try {
     const dateKey = indiaDateKey();
     const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
     if (employee && !employee.employeeCode) { employee.employeeCode = employeeCode(); await users().updateOne({ _id: employee._id, employeeCode: { $exists: false } }, { $set: { employeeCode: employee.employeeCode, monthlySalaryPaise: 0 } }); }
-    const record = await attendanceRecords().findOne({ userId: req.session.user.id, dateKey });
-    res.json({ dateKey, employeeCode: employee?.employeeCode || null, attendance: record || null });
+    const record = employee?.employeeAccountStatus === "approved" ? await attendanceRecords().findOne({ userId: req.session.user.id, dateKey }) : null;
+    res.json({ dateKey, employeeCode: employee?.employeeCode || null, accountStatus: employee?.employeeAccountStatus || "pending", attendance: record || null });
   } catch (error) { res.status(500).json({ error: "Could not load attendance." }); }
 });
 app.post("/api/hr/attendance", permit(...employeeRoles), async (req, res) => {
@@ -1342,6 +1469,7 @@ app.post("/api/hr/attendance", permit(...employeeRoles), async (req, res) => {
     const action = req.body?.action, dateKey = indiaDateKey(), now = new Date();
     const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
     if (!employee) return res.status(404).json({ error: "Employee profile not found." });
+    if (employee.employeeAccountStatus !== "approved") return res.status(403).json({ error: "HQ approval of your employee account is required before attendance." });
     if (!employee.employeeCode) { employee.employeeCode = employeeCode(); await users().updateOne({ _id: employee._id, employeeCode: { $exists: false } }, { $set: { employeeCode: employee.employeeCode, monthlySalaryPaise: 0 } }); }
     if (!["check_in", "check_out"].includes(action)) return res.status(400).json({ error: "Choose check-in or check-out." });
     const filter = { userId: req.session.user.id, dateKey };
@@ -1370,7 +1498,7 @@ app.get("/api/hr/overview", permit("headquarters"), async (req, res) => {
     const payroll = await payrollRecords().find({ monthKey }).sort({ employeeName: 1 }).toArray();
     res.json({
       monthKey,
-      employees: employees.map(e => ({ id: String(e._id), name: e.name, email: e.email, role: e.role, branchName: e.branchName || "", employeeCode: e.employeeCode, monthlySalary: inr(e.monthlySalaryPaise || 0), isActive: e.isActive !== false })),
+      employees: employees.map(e => ({ id: String(e._id), name: e.name, email: e.email, role: e.role, branchName: e.branchName || "", employeeCode: e.employeeCode, monthlySalary: inr(e.monthlySalaryPaise || 0), isActive: e.isActive !== false, photoData: e.profilePhotoData || "", employeeAccountStatus: e.employeeAccountStatus || "pending", employeeAccountNumber: e.employeeAccountNumber || "" })),
       attendance: attendance.map(a => ({ employeeCode: a.employeeCode, employeeName: a.employeeName, role: a.role, branchName: a.branchName, dateKey: a.dateKey, checkInAt: a.checkInAt, checkOutAt: a.checkOutAt })),
       payroll: payroll.map(p => ({ id: String(p._id), employeeCode: p.employeeCode, employeeName: p.employeeName, role: p.role, branchName: p.branchName, monthKey: p.monthKey, presentDays: p.presentDays, payableAmount: inr(p.payablePaise), status: p.status, paidAt: p.paidAt || null, payoutReference: p.payoutReference || "" }))
     });
@@ -1393,7 +1521,7 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return res.status(400).json({ error: "Choose a valid payroll month." });
     const [year, month] = monthKey.split("-").map(Number);
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const employees = await users().find({ role: { $in: employeeRoles }, isActive: { $ne: false } }).toArray();
+    const employees = await users().find({ role: { $in: employeeRoles }, isActive: { $ne: false }, employeeAccountStatus: "approved" }).toArray();
     let created = 0;
     for (const employee of employees) {
       const presentDays = await attendanceRecords().countDocuments({ userId: String(employee._id), dateKey: { $regex: "^" + monthKey } });
@@ -1409,15 +1537,49 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
   } catch (error) { res.status(500).json({ error: "Could not generate payroll." }); }
 });
 app.patch("/api/hr/payroll/:id/pay", permit("headquarters"), async (req, res) => {
+  let creditedAccount = null, salaryTransactionId = null, claimedPayroll = null;
   try {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid payroll record." });
     const reference = cleanText(req.body?.reference, 80);
     if (!reference) return res.status(400).json({ error: "Enter payout reference or voucher number." });
-    const result = await payrollRecords().updateOne({ _id: new ObjectId(req.params.id), status: "pending" }, { $set: { status: "paid", payoutReference: reference, paidAt: new Date(), paidBy: req.session.user.email } });
-    if (!result.modifiedCount) return res.status(409).json({ error: "Payroll already paid or not found." });
-    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference);
-    res.json({ ok: true });
-  } catch (error) { res.status(500).json({ error: "Could not record payout." }); }
+    claimedPayroll = await payrollRecords().findOneAndUpdate(
+      { _id: new ObjectId(req.params.id), status: "pending" },
+      { $set: { status: "processing", payoutReference: reference, processingBy: req.session.user.email, processingAt: new Date() } },
+      { returnDocument: "after" }
+    );
+    if (!claimedPayroll) return res.status(409).json({ error: "Payroll already paid or not found." });
+    const account = await bankAccounts().findOne({ userId: claimedPayroll.userId, employeeAccount: true, status: "active" });
+    if (!account) {
+      await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } });
+      claimedPayroll = null;
+      return res.status(409).json({ error: "HQ-approved employee salary account is not available." });
+    }
+    const amountPaise = Number(claimedPayroll.payablePaise || 0);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise < 0) throw new Error("Invalid payroll amount.");
+    salaryTransactionId = randomUUID();
+    await bankTransactions().insertOne({
+      transferId: salaryTransactionId, accountId: account._id, userId: claimedPayroll.userId,
+      direction: "credit", type: "SALARY_CREDIT", amountPaise, reference,
+      note: "Demo salary credit for " + claimedPayroll.monthKey, status: "completed",
+      createdAt: new Date(), actorEmail: req.session.user.email
+    });
+    const balanceUpdate = await bankAccounts().updateOne({ _id: account._id, status: "active" }, { $inc: { balancePaise: amountPaise }, $set: { updatedAt: new Date() } });
+    if (!balanceUpdate.modifiedCount) throw new Error("Could not credit employee demo account.");
+    creditedAccount = account._id;
+    const paid = await payrollRecords().updateOne(
+      { _id: claimedPayroll._id, status: "processing" },
+      { $set: { status: "paid", paidAt: new Date(), paidBy: req.session.user.email, salaryTransactionId }, $unset: { processingBy: "", processingAt: "" } }
+    );
+    if (!paid.modifiedCount) throw new Error("Could not complete payroll record.");
+    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account").catch(() => {});
+    claimedPayroll = null;
+    res.json({ ok: true, creditedAmount: inr(amountPaise), accountNumber: account.accountNumber });
+  } catch (error) {
+    if (salaryTransactionId) await bankTransactions().deleteOne({ transferId: salaryTransactionId }).catch(() => {});
+    if (creditedAccount && claimedPayroll) await bankAccounts().updateOne({ _id: creditedAccount }, { $inc: { balancePaise: -Number(claimedPayroll.payablePaise || 0) } }).catch(() => {});
+    if (claimedPayroll) await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } }).catch(() => {});
+    res.status(500).json({ error: "Could not credit employee demo salary. Refresh before retrying." });
+  }
 });
 
 app.use("/api", (req, res) => res.status(404).json({ error: "API route not found." }));
