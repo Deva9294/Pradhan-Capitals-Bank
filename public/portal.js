@@ -34,6 +34,30 @@ function formatDate(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
+async function employeePhotoData(file) {
+  if (!file) throw new Error("Select an employee photo.");
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("Photo must be JPG, PNG or WebP.");
+  const source = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read employee photo."));
+    reader.readAsDataURL(file);
+  });
+  const image = await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Invalid image file."));
+    img.src = source;
+  });
+  const scale = Math.min(1, 900 / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  const output = canvas.toDataURL("image/jpeg", 0.78);
+  if (output.length > 1400000) throw new Error("Photo is too large. Choose a smaller image.");
+  return output;
+}
 
 if ($("#loginRole")) {
   if (isEmployeeSelection) {
@@ -326,11 +350,11 @@ async function loadCashOperations() {
 async function loadMyAttendance() {
   const data = await api("/api/hr/my-attendance");
   $("#attendanceDate").textContent = data.dateKey;
-  $("#myEmployeeCode").textContent = data.employeeCode || "Assigning code…";
-  const a = data.attendance;
-  $("#myAttendanceStatus").textContent = !a ? "Not marked" : a.checkOutAt ? "Completed" : "Checked in";
-  $("#checkInBtn").disabled = !!a;
-  $("#checkOutBtn").disabled = !a || !!a.checkOutAt;
+  $("#myEmployeeCode").textContent = data.employeeCode || "Pending";
+  const a = data.attendance, approved = data.accountStatus === "approved";
+  $("#myAttendanceStatus").textContent = !approved ? "Waiting HQ approval" : !a ? "Not marked" : a.checkOutAt ? "Completed" : "Checked in";
+  $("#checkInBtn").disabled = !approved || !!a;
+  $("#checkOutBtn").disabled = !approved || !a || !!a.checkOutAt;
 }
 async function loadHrOverview() {
   const month = $("#hrMonth").value || new Date().toISOString().slice(0, 7);
@@ -338,14 +362,15 @@ async function loadHrOverview() {
   const data = await api("/api/hr/overview?month=" + encodeURIComponent(month));
   window.hrEmployees = data.employees;
   $("#hrEmployeeRows").innerHTML = data.employees.map(e =>
-    '<tr><td>' + escapeHtml(e.employeeCode) + '</td><td>' + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.role) + '</small></td><td>' + escapeHtml(e.branchName) + '</td><td><input class="hr-salary" type="number" min="0" step="0.01" data-id="' + escapeHtml(e.id) + '" value="' + Number(e.monthlySalary).toFixed(2) + '" style="width:110px"><button class="btn outline hr-save-salary" data-id="' + escapeHtml(e.id) + '" type="button">Save</button></td><td><button class="btn outline hr-id-card" data-id="' + escapeHtml(e.id) + '" type="button">Print ID</button></td></tr>'
-  ).join("") || '<tr><td colspan="5">No employees found.</td></tr>';
+    '<tr><td>' + escapeHtml(e.employeeCode) + '</td><td>' + (e.photoData ? '<img src="' + escapeHtml(e.photoData) + '" alt="Employee photo" style="width:42px;height:48px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:8px">' : '') + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.role) + '</small></td><td>' + escapeHtml(e.branchName) + '</td><td>' + escapeHtml(e.employeeAccountStatus || "pending") + '<br><small>' + escapeHtml(e.employeeAccountNumber || "No HQ account") + '</small></td><td><input class="hr-salary" type="number" min="0" step="0.01" data-id="' + escapeHtml(e.id) + '" value="' + Number(e.monthlySalary).toFixed(2) + '" style="width:110px"><button class="btn outline hr-save-salary" data-id="' + escapeHtml(e.id) + '" type="button">Save</button></td><td>' + (e.employeeAccountStatus === "approved" ? '<button class="btn outline hr-id-card" data-id="' + escapeHtml(e.id) + '" type="button">Download ID</button>' : "After approval") + '</td></tr>'
+  ).join("") || '<tr><td colspan="6">No employees found.</td></tr>';
   $("#hrAttendanceRows").innerHTML = data.attendance.map(a =>
     '<tr><td>' + escapeHtml(a.dateKey) + '</td><td>' + escapeHtml(a.employeeName) + '<br><small>' + escapeHtml(a.employeeCode) + '</small></td><td>' + escapeHtml(a.branchName) + '</td><td>' + escapeHtml(a.checkInAt ? formatDate(a.checkInAt) : "—") + '</td><td>' + escapeHtml(a.checkOutAt ? formatDate(a.checkOutAt) : "—") + '</td></tr>'
   ).join("") || '<tr><td colspan="5">No attendance entries for this month.</td></tr>';
   $("#hrPayrollRows").innerHTML = data.payroll.map(p =>
     '<tr><td>' + escapeHtml(p.employeeName) + '<br><small>' + escapeHtml(p.employeeCode) + '</small></td><td>' + p.presentDays + '</td><td>₹' + Number(p.payableAmount).toFixed(2) + '</td><td>' + escapeHtml(p.status) + '</td><td>' + (p.status === "pending" ? '<button class="btn hr-payroll-pay" data-id="' + escapeHtml(p.id) + '" type="button">Mark paid</button>' : escapeHtml(p.payoutReference || "Paid")) + '</td></tr>'
   ).join("") || '<tr><td colspan="5">Generate payroll for this month to calculate payouts.</td></tr>';
+  await Promise.all([loadEmployeeApprovals(), loadHrLeaves()]);
 }
 function printEmployeeCard(id) {
   const e = (window.hrEmployees || []).find(item => item.id === id);
