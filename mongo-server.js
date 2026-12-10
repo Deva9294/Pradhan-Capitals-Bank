@@ -178,6 +178,7 @@ const publicUser = user => ({
   name: user.name,
   email: user.email,
   role: user.role,
+  employeeCode: user.employeeCode || null,
   branchName: user.branchName || null,
   createdAt: user.createdAt
 });
