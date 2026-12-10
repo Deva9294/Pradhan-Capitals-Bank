@@ -1423,13 +1423,18 @@ app.patch("/api/hr/leaves/:id/decision", permit("headquarters"), async (req, res
     if (!["approve", "reject"].includes(decision)) return res.status(400).json({ error: "Choose approve or reject." });
     const leave = await leaveRequests().findOne({ _id: new ObjectId(req.params.id), status: "pending" });
     if (!leave) return res.status(404).json({ error: "Pending leave request not found." });
+    const claimed = await leaveRequests().updateOne({ _id: leave._id, status: "pending" }, { $set: { status: "processing", decidedBy: req.session.user.email, decidedAt: new Date() } });
+    if (!claimed.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
     if (decision === "approve") {
       const employee = await users().findOne({ _id: new ObjectId(leave.userId) });
       const balance = Number(employee?.leaveBalanceDays ?? 12);
-      if (leave.days > balance) return res.status(409).json({ error: "Employee leave balance is no longer sufficient." });
-      await users().updateOne({ _id: new ObjectId(leave.userId), leaveBalanceDays: { $gte: leave.days } }, { $inc: { leaveBalanceDays: -leave.days } });
+      if (leave.days > balance) {
+        await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
+        return res.status(409).json({ error: "Employee leave balance is no longer sufficient." });
+      }
+      await users().updateOne({ _id: new ObjectId(leave.userId) }, { $inc: { leaveBalanceDays: -leave.days }, $set: { leaveBalanceDays: balance - leave.days } });
     }
-    const updated = await leaveRequests().updateOne({ _id: leave._id, status: "pending" }, { $set: { status: decision === "approve" ? "approved" : "rejected", decidedBy: req.session.user.email, decidedAt: new Date() } });
+    const updated = await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: decision === "approve" ? "approved" : "rejected" } });
     if (!updated.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
     await audit(req.session.user, "EMPLOYEE_LEAVE_" + decision.toUpperCase(), leave.employeeCode + " / " + leave.fromDate);
     res.json({ ok: true });
@@ -1446,10 +1451,9 @@ app.get("/api/hr/my-attendance", permit(...employeeRoles), async (req, res) => {
   try {
     const dateKey = indiaDateKey();
     const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
-    if (employee?.employeeAccountStatus !== "approved") return res.status(403).json({ error: "HQ approval of your employee account is required before attendance." });
     if (employee && !employee.employeeCode) { employee.employeeCode = employeeCode(); await users().updateOne({ _id: employee._id, employeeCode: { $exists: false } }, { $set: { employeeCode: employee.employeeCode, monthlySalaryPaise: 0 } }); }
-    const record = await attendanceRecords().findOne({ userId: req.session.user.id, dateKey });
-    res.json({ dateKey, employeeCode: employee?.employeeCode || null, attendance: record || null });
+    const record = employee?.employeeAccountStatus === "approved" ? await attendanceRecords().findOne({ userId: req.session.user.id, dateKey }) : null;
+    res.json({ dateKey, employeeCode: employee?.employeeCode || null, accountStatus: employee?.employeeAccountStatus || "pending", attendance: record || null });
   } catch (error) { res.status(500).json({ error: "Could not load attendance." }); }
 });
 app.post("/api/hr/attendance", permit(...employeeRoles), async (req, res) => {
@@ -1486,7 +1490,7 @@ app.get("/api/hr/overview", permit("headquarters"), async (req, res) => {
     const payroll = await payrollRecords().find({ monthKey }).sort({ employeeName: 1 }).toArray();
     res.json({
       monthKey,
-      employees: employees.map(e => ({ id: String(e._id), name: e.name, email: e.email, role: e.role, branchName: e.branchName || "", employeeCode: e.employeeCode, monthlySalary: inr(e.monthlySalaryPaise || 0), isActive: e.isActive !== false, photoData: e.profilePhotoData || "", employeeAccountStatus: e.employeeAccountStatus || "pending", accountNumber: (null) })),
+      employees: employees.map(e => ({ id: String(e._id), name: e.name, email: e.email, role: e.role, branchName: e.branchName || "", employeeCode: e.employeeCode, monthlySalary: inr(e.monthlySalaryPaise || 0), isActive: e.isActive !== false, photoData: e.profilePhotoData || "", employeeAccountStatus: e.employeeAccountStatus || "pending", employeeAccountNumber: e.employeeAccountNumber || "" })),
       attendance: attendance.map(a => ({ employeeCode: a.employeeCode, employeeName: a.employeeName, role: a.role, branchName: a.branchName, dateKey: a.dateKey, checkInAt: a.checkInAt, checkOutAt: a.checkOutAt })),
       payroll: payroll.map(p => ({ id: String(p._id), employeeCode: p.employeeCode, employeeName: p.employeeName, role: p.role, branchName: p.branchName, monthKey: p.monthKey, presentDays: p.presentDays, payableAmount: inr(p.payablePaise), status: p.status, paidAt: p.paidAt || null, payoutReference: p.payoutReference || "" }))
     });
@@ -1509,7 +1513,7 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return res.status(400).json({ error: "Choose a valid payroll month." });
     const [year, month] = monthKey.split("-").map(Number);
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    const employees = await users().find({ role: { $in: employeeRoles }, isActive: { $ne: false } }).toArray();
+    const employees = await users().find({ role: { $in: employeeRoles }, isActive: { $ne: false }, employeeAccountStatus: "approved" }).toArray();
     let created = 0;
     for (const employee of employees) {
       const presentDays = await attendanceRecords().countDocuments({ userId: String(employee._id), dateKey: { $regex: "^" + monthKey } });
