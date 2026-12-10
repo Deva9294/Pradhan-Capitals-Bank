@@ -374,10 +374,53 @@ async function loadHrOverview() {
 }
 function printEmployeeCard(id) {
   const e = (window.hrEmployees || []).find(item => item.id === id);
-  if (!e) return;
+  if (!e || e.employeeAccountStatus !== "approved") return;
   const w = window.open("", "_blank", "width=520,height=700");
-  if (!w) { showMessage("#hrMessage", "Allow pop-ups to print employee ID cards."); return; }
-  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:340px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:24px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:16px 0;color:#ff7a00}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div><div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p></div><script>window.onload=()=>window.print()</script></body></html>');
+  if (!w) { showMessage("#hrMessage", "Allow pop-ups to download employee ID cards."); return; }
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:360px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:22px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:12px;color:#ff7a00}.photo{width:90px;height:105px;object-fit:cover;border-radius:8px;border:1px solid #ddd}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div>' + (e.photoData ? '<img class="photo" src="' + escapeHtml(e.photoData) + '">' : '') + '<div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>HQ Account:</b> ' + escapeHtml(e.employeeAccountNumber || "—") + '</p><p><b>Demo IFSC:</b> PCBD0000001</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p><button onclick="window.print()">Download / Print ID Card</button></div></body></html>');
+  w.document.close();
+}
+async function loadEmployeeApprovals() {
+  const data = await api("/api/hr/employee-approvals");
+  $("#employeeApprovalRows").innerHTML = (data.employees || []).map(e =>
+    '<tr><td>' + (e.photoData ? '<img src="' + escapeHtml(e.photoData) + '" alt="Employee photo" style="width:54px;height:64px;object-fit:cover;border-radius:6px"><br>' : '') + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.email) + '</small></td><td>' + escapeHtml(e.employeeCode) + '</td><td>' + escapeHtml(e.role) + '<br>' + escapeHtml(e.branchName) + '</td><td>₹' + Number(e.monthlySalary).toFixed(2) + '</td><td>' + escapeHtml(e.status) + (e.status === "approved" ? "" : ' <button class="btn employee-account-approve" data-id="' + escapeHtml(e.id) + '" type="button">Review & Approve</button>') + '</td></tr>'
+  ).join("") || '<tr><td colspan="5">No pending employee accounts.</td></tr>';
+}
+async function loadHrLeaves() {
+  const data = await api("/api/hr/leaves");
+  $("#hrLeaveRows").innerHTML = (data.leaves || []).filter(l => l.status === "pending").map(l =>
+    '<tr><td>' + escapeHtml(l.employeeName) + '<br><small>' + escapeHtml(l.employeeCode) + ' · ' + escapeHtml(l.role) + '</small></td><td>' + escapeHtml(l.fromDate) + ' to ' + escapeHtml(l.toDate) + '</td><td>' + l.days + '</td><td>' + escapeHtml(l.reason) + '</td><td><button class="btn hr-leave-decision" data-id="' + escapeHtml(l.id) + '" data-decision="approve" type="button">Approve</button> <button class="btn outline hr-leave-decision" data-id="' + escapeHtml(l.id) + '" data-decision="reject" type="button">Reject</button></td></tr>'
+  ).join("") || '<tr><td colspan="5">No pending leave requests.</td></tr>';
+}
+async function loadEmployeeSelfService() {
+  const data = await api("/api/hr/my-profile");
+  window.myEmployeeProfile = data;
+  const e = data.employee, approved = e.accountStatus === "approved";
+  $("#employeeApprovalNotice").textContent = approved ? "HQ approved your employee profile and opened your demo salary account at Head Office." : "Your profile is awaiting HQ photo/document review and employee account approval. Attendance, leave and ID card unlock after approval.";
+  $("#selfEmployeeCode").textContent = e.employeeCode || "Pending";
+  $("#selfEmployeeAccount").textContent = data.account?.accountNumber || "Pending HQ approval";
+  $("#selfEmployeeBalance").textContent = data.account ? "₹" + Number(data.account.balance).toLocaleString("en-IN", {minimumFractionDigits:2}) : "—";
+  $("#selfLeaveBalance").textContent = approved ? e.leaveBalanceDays + " days" : "—";
+  $("#downloadMyIdCard").disabled = !approved;
+  $("#applyLeaveBtn").disabled = !approved;
+  $("#myLeaveRows").innerHTML = (data.leaves || []).map(l => '<tr><td>' + escapeHtml(l.fromDate) + ' to ' + escapeHtml(l.toDate) + '</td><td>' + l.days + '</td><td>' + escapeHtml(l.reason) + '</td><td>' + escapeHtml(l.status) + '</td></tr>').join("") || '<tr><td colspan="4">No leave requests.</td></tr>';
+  $("#mySalaryRows").innerHTML = (data.payroll || []).map(p => '<tr><td>' + escapeHtml(p.monthKey) + '</td><td>' + Number(p.payableAmount).toFixed(2) + '</td><td>' + escapeHtml(p.status) + '</td><td>' + (p.status === "paid" ? '<button class="btn outline salary-slip-download" data-id="' + escapeHtml(p.id) + '" type="button">Download slip</button>' : "Available after HQ payout") + '</td></tr>').join("") || '<tr><td colspan="4">No salary slips generated yet.</td></tr>';
+}
+function printMyEmployeeCard() {
+  const d = window.myEmployeeProfile, e = d?.employee;
+  if (!e || e.accountStatus !== "approved") return;
+  const w = window.open("", "_blank");
+  if (!w) return showMessage("#employeeLeaveMessage", "Allow pop-ups to download your ID card.");
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;padding:30px;background:#f1f5f9}.card{width:360px;margin:auto;padding:22px;border:2px solid #0a1b4d;border-radius:16px;text-align:center;background:white}.photo{width:90px;height:105px;object-fit:cover;border-radius:8px}.code{font-size:20px;color:#ff7a00;font-weight:bold}</style></head><body><div class="card"><h2>PRADHAN CAPITALS BANK</h2><small>EMPLOYEE IDENTITY CARD • DEMO</small><br>' + (e.photoData ? '<img class="photo" src="' + escapeHtml(e.photoData) + '">' : '') + '<div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><p>' + escapeHtml(e.branchName) + '</p><p>HQ Demo Account: ' + escapeHtml(d.account?.accountNumber || "—") + '</p><p>Demo IFSC: PCBD0000001</p><small>Simulation only — not an official identity document.</small><br><button onclick="window.print()">Download / Print</button></div></body></html>');
+  w.document.close();
+}
+function printMySalarySlip(id) {
+  const p = (window.myEmployeeProfile?.payroll || []).find(item => item.id === id);
+  const e = window.myEmployeeProfile?.employee, account = window.myEmployeeProfile?.account;
+  if (!p || p.status !== "paid" || !e) return;
+  const w = window.open("", "_blank");
+  if (!w) return showMessage("#employeeLeaveMessage", "Allow pop-ups to download salary slips.");
+  w.document.write('<!doctype html><html><head><title>Salary Slip ' + escapeHtml(p.monthKey) + '</title><style>body{font:14px Arial;padding:30px;color:#172033}.slip{max-width:680px;margin:auto;border:1px solid #0a1b4d;padding:28px}.notice{background:#fff4e5;padding:10px;margin:16px 0}</style></head><body><div class="slip"><h1>PRADHAN CAPITALS BANK</h1><h2>Employee Salary Slip — ' + escapeHtml(p.monthKey) + '</h2><p><b>Name:</b> ' + escapeHtml(e.name) + '</p><p><b>Employee ID:</b> ' + escapeHtml(e.employeeCode) + '</p><p><b>Role:</b> ' + escapeHtml(e.role) + '</p><p><b>HQ Demo Account:</b> ' + escapeHtml(account?.accountNumber || "—") + '</p><hr><h2>Net salary: ₹' + Number(p.payableAmount).toFixed(2) + '</h2><p>Status: PAID · Reference: ' + escapeHtml(p.payoutReference || "—") + '</p><p>Paid date: ' + escapeHtml(formatDate(p.paidAt)) + '</p><div class="notice">DEMO PAYROLL DOCUMENT ONLY — payout reference is recorded for demonstration and no real money transfer occurred.</div><button onclick="window.print()">Download / Print PDF</button></div></body></html>');
   w.document.close();
 }
 
