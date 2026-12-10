@@ -565,15 +565,13 @@ app.get("/api/account-opening/queue", permit("headquarters", "manager", "branch"
   const items = await accountOpeningApplications().find(filter).sort({ createdAt: -1 }).limit(200).toArray();
   res.json({ applications: items.map(item => ({ id: String(item._id), reference: item.reference, customerName: item.customerName, customerEmail: item.customerEmail, mobile: item.mobile || "", accountType: item.accountType || "SAVINGS_DEMO", manualEntry: !!item.manualEntry, branchName: item.branchName, status: item.status, createdAt: item.createdAt })) });
 });
-app.post("/api/account-opening/manual", permit("staff", "manager", "branch", "headquarters"), async (req, res) => {
+app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
   try {
     const name = cleanText(req.body?.name, 80);
     const emailInput = cleanText(req.body?.email, 160).toLowerCase();
     const mobile = cleanText(req.body?.mobile, 10);
     const accountType = req.body?.accountType;
-    const branchName = req.session.user.role === "headquarters"
-      ? cleanText(req.body?.branchName, 100)
-      : (req.session.user.branchName || "");
+    const branchName = req.session.user.branchName || "";
     if (name.length < 2 || (emailInput && !emailOk(emailInput)) ||
         (mobile && !/^\d{10}$/.test(mobile)) ||
         !["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"].includes(accountType) ||
