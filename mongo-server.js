@@ -563,8 +563,62 @@ app.get("/api/account-opening/queue", permit("headquarters", "manager", "branch"
   const user = req.session.user;
   const filter = user.role === "headquarters" ? {} : { branchName: user.branchName || "" };
   const items = await accountOpeningApplications().find(filter).sort({ createdAt: -1 }).limit(200).toArray();
-  res.json({ applications: items.map(item => ({ id: String(item._id), reference: item.reference, customerName: item.customerName, customerEmail: item.customerEmail, branchName: item.branchName, status: item.status, createdAt: item.createdAt })) });
+  res.json({ applications: items.map(item => ({ id: String(item._id), reference: item.reference, customerName: item.customerName, customerEmail: item.customerEmail, mobile: item.mobile || "", accountType: item.accountType || "SAVINGS_DEMO", manualEntry: !!item.manualEntry, branchName: item.branchName, status: item.status, createdAt: item.createdAt })) });
 });
+app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
+  try {
+    const name = cleanText(req.body?.name, 80);
+    const emailInput = cleanText(req.body?.email, 160).toLowerCase();
+    const mobile = cleanText(req.body?.mobile, 10);
+    const accountType = req.body?.accountType;
+    const branchName = req.session.user.branchName || "";
+    if (name.length < 2 || (emailInput && !emailOk(emailInput)) ||
+        (mobile && !/^\d{10}$/.test(mobile)) ||
+        !["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"].includes(accountType) ||
+        !branchName) {
+      return res.status(400).json({ error: "Enter a valid customer name, optional email/mobile, account type and assigned branch." });
+    }
+    const email = emailInput || ("walkin+" + randomUUID().replace(/-/g, "") + "@customers.demo.invalid");
+    if (await users().findOne({ email })) return res.status(409).json({ error: "This email already has a customer profile. Search the customer directory instead." });
+    const insertedUser = await users().insertOne({
+      name, email, passwordHash: await bcrypt.hash(randomUUID() + randomUUID(), 12),
+      role: "customer", isActive: true, accountOpeningStatus: "pending",
+      branchName, manualWalkIn: true, mobile, createdAt: new Date()
+    });
+    const reference = "WALKIN-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
+    await accountOpeningApplications().insertOne({
+      reference, userId: String(insertedUser.insertedId), customerName: name,
+      customerEmail: email, mobile, branchName, accountType,
+      status: "submitted", manualEntry: true, kycMode: "SIMULATED",
+      mockKycChecklist: { identitySample: false, addressSample: false, consent: true, status: "pending_review" },
+      demoProfile: { mobile, address: cleanText(req.body?.address, 300) },
+      staffNote: "", decisionNote: "", createdBy: req.session.user.email,
+      createdAt: new Date(), updatedAt: new Date()
+    });
+    await audit(req.session.user, "DEMO_MANUAL_ACCOUNT_OPENING_CREATED", reference + " / " + name);
+    res.status(201).json({ ok: true, reference, status: "submitted", customerEmail: email, message: "Walk-in customer profile created. Manager/HQ approval is required before a demo account becomes active." });
+  } catch (error) {
+    res.status(500).json({ error: "Could not create manual demo account application." });
+  }
+});
+
+app.get("/api/branch/passbook/:accountNumber", permit("staff", "manager", "branch", "headquarters"), async (req, res) => {
+  try {
+    const accountNumber = cleanText(req.params.accountNumber, 24).toUpperCase();
+    const scope = req.session.user.role === "headquarters" ? {} : { branchName: req.session.user.branchName || "" };
+    const account = await bankAccounts().findOne({ accountNumber, ...scope });
+    if (!account) return res.status(404).json({ error: "Demo account not found in your branch." });
+    const customer = await users().findOne({ _id: new ObjectId(account.userId), role: "customer" }, { projection: { name: 1, email: 1, mobile: 1 } });
+    const transactions = await bankTransactions().find({ accountId: account._id }).sort({ createdAt: 1 }).limit(500).toArray();
+    res.json({
+      account: { accountNumber: account.accountNumber, accountType: account.accountType, branchName: account.branchName, status: account.status, balance: inr(account.balancePaise), createdAt: account.createdAt },
+      customer: { name: customer?.name || "Demo customer", email: customer?.email || "", mobile: customer?.mobile || "" },
+      transactions: transactions.map(item => ({ date: item.createdAt, reference: item.reference, narration: item.note || item.type, direction: item.direction, amount: inr(item.amountPaise), status: item.status })),
+      mode: "DEMO"
+    });
+  } catch (error) { res.status(500).json({ error: "Could not load demo passbook." }); }
+});
+
 app.patch("/api/account-opening/:id/review", permit("staff"), async (req, res) => {
   try {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid application id." });
@@ -596,6 +650,7 @@ app.patch("/api/account-opening/:id/decision", permit("headquarters", "manager")
       const customer = await users().findOne({ _id: new ObjectId(application.userId), role: "customer" });
       if (!customer) throw new Error("Customer profile not found.");
       const account = await ensureDemoAccount({ id: application.userId, name: customer.name, email: customer.email, role: "customer", branchName: application.branchName });
+      if (application.manualEntry) await bankAccounts().updateOne({ _id: account._id }, { $set: { accountType: application.accountType || "SAVINGS_DEMO", balancePaise: 0, branchName: application.branchName, openedBy: req.session.user.email, openingChannel: "BRANCH_WALK_IN" } });
       await accountOpeningApplications().updateOne({ _id: application._id, status: "approving" }, { $set: { status: "approved", accountNumber: account.accountNumber, updatedAt: new Date() } });
       await audit(req.session.user, "DEMO_ACCOUNT_APPLICATION_APPROVED", application.reference + " / " + account.accountNumber);
       return res.json({ ok: true, status: "approved", accountNumber: account.accountNumber });

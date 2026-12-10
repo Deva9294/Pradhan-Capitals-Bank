@@ -68,6 +68,23 @@ login staff staff.ci@example.com ci-staff-password-123 "$STAFF_COOKIE"
 login cashier cashier.ci@example.com ci-cashier-password-123 "$CASHIER_COOKIE"
 request GET "$CASHIER_COOKIE" "/api/requests"
 expect 403 "$HTTP_CODE" "Cashier cannot access customer request records"
+request POST "$STAFF_COOKIE" "/api/account-opening/manual" '{"name":"CI Walk-in Customer","email":"walkin.ci@example.com","mobile":"9000000002","accountType":"CURRENT_DEMO","address":"Fictional Walk-in Address"}'
+expect 201 "$HTTP_CODE" "Staff creates walk-in customer without customer dashboard"
+jq -e '.status == "submitted" and (.reference | startswith("WALKIN-"))' "$TMP_DIR/body.json" >/dev/null
+request GET "$STAFF_COOKIE" "/api/account-opening/queue"
+expect 200 "$HTTP_CODE" "Staff sees walk-in application in branch queue"
+WALKIN_ID="$(jq -r '.applications[] | select(.customerEmail == "walkin.ci@example.com") | .id' "$TMP_DIR/body.json")"
+test -n "$WALKIN_ID"
+request PATCH "$STAFF_COOKIE" "/api/account-opening/$WALKIN_ID/review" '{"note":"Walk-in sample reviewed"}'
+expect 200 "$HTTP_CODE" "Staff marks walk-in application reviewed"
+request PATCH "$MANAGER_COOKIE" "/api/account-opening/$WALKIN_ID/decision" '{"decision":"approve","note":"Walk-in demo approved"}'
+expect 200 "$HTTP_CODE" "Manager approves walk-in demo account"
+WALKIN_ACCOUNT="$(jq -r '.accountNumber' "$TMP_DIR/body.json")"
+request GET "$MANAGER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
+expect 200 "$HTTP_CODE" "Branch manager opens walk-in customer passbook"
+jq -e '.account.accountType == "CURRENT_DEMO" and .account.balance == 0 and .customer.name == "CI Walk-in Customer"' "$TMP_DIR/body.json" >/dev/null
+request GET "$CASHIER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
+expect 403 "$HTTP_CODE" "Cashier cannot access branch passbook desk"
 request POST "" "/api/auth/register" '{"name":"CI Customer","email":"customer.ci@example.com","password":"ci-customer-password-123","branchName":"Bhopal Test","mobile":"9000000001","dateOfBirth":"1995-01-01","accountType":"SAVINGS_DEMO","occupation":"Test User","nomineeName":"CI Nominee","address":"Fictional Test Address","demoConsent":true}'
 expect 201 "$HTTP_CODE" "Customer registration submits pending account application"
 jq -e '.application.status == "submitted" and (.application.reference | startswith("OPEN-"))' "$TMP_DIR/body.json" >/dev/null
