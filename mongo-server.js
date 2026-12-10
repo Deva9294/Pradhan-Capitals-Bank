@@ -1373,7 +1373,8 @@ app.patch("/api/hr/employees/:id/approve-account", permit("headquarters"), async
     const account = await createEmployeeDemoAccount(employee, req.session.user);
     await users().updateOne({ _id: employee._id }, { $set: {
       employeeAccountStatus: "approved", employeeAccountApprovedAt: new Date(),
-      employeeAccountApprovedBy: req.session.user.email, employeeAccountNumber: account.accountNumber
+      employeeAccountApprovedBy: req.session.user.email, employeeAccountNumber: account.accountNumber,
+      leaveBalanceDays: Number(employee.leaveBalanceDays ?? 12)
     } });
     await audit(req.session.user, "EMPLOYEE_ACCOUNT_APPROVED", employee.employeeCode + " / " + account.accountNumber);
     res.json({ ok: true, accountNumber: account.accountNumber, ifsc: "PCBD0000001", branchName: "Head Office (HQ)" });
@@ -1434,7 +1435,11 @@ app.patch("/api/hr/leaves/:id/decision", permit("headquarters"), async (req, res
         await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
         return res.status(409).json({ error: "Employee leave balance is no longer sufficient." });
       }
-      await users().updateOne({ _id: new ObjectId(leave.userId) }, { $set: { leaveBalanceDays: balance - leave.days } });
+      const balanceUpdate = await users().updateOne({ _id: new ObjectId(leave.userId), leaveBalanceDays: { $gte: leave.days } }, { $inc: { leaveBalanceDays: -leave.days } });
+      if (!balanceUpdate.modifiedCount) {
+        await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
+        return res.status(409).json({ error: "Employee leave balance changed. Refresh and review again." });
+      }
     }
     const updated = await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: decision === "approve" ? "approved" : "rejected" } });
     if (!updated.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
@@ -1565,7 +1570,7 @@ app.patch("/api/hr/payroll/:id/pay", permit("headquarters"), async (req, res) =>
       { $set: { status: "paid", paidAt: new Date(), paidBy: req.session.user.email, salaryTransactionId }, $unset: { processingBy: "", processingAt: "" } }
     );
     if (!paid.modifiedCount) throw new Error("Could not complete payroll record.");
-    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account");
+    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account").catch(() => {});
     claimedPayroll = null;
     res.json({ ok: true, creditedAmount: inr(amountPaise), accountNumber: account.accountNumber });
   } catch (error) {
