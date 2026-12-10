@@ -315,9 +315,16 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body || {};
     const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const mobile = cleanText(req.body?.mobile, 10);
+    const dateOfBirth = cleanText(req.body?.dateOfBirth, 10);
+    const accountType = req.body?.accountType;
+    const allowedAccountTypes = ["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"];
     if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 80 ||
-        !emailOk(normalizedEmail) || typeof password !== "string" || password.length < 10 || password.length > 128) {
-      return res.status(400).json({ error: "Enter a valid name, email and password (10–128 characters)." });
+        !emailOk(normalizedEmail) || typeof password !== "string" || password.length < 10 || password.length > 128 ||
+        !req.body?.demoConsent || (mobile && !/^\d{10}$/.test(mobile)) ||
+        (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) ||
+        !allowedAccountTypes.includes(accountType)) {
+      return res.status(400).json({ error: "Enter valid demo details, select an account type and confirm the demo-only consent." });
     }
     const created = await users().insertOne({
       name: name.trim(),
@@ -327,7 +334,13 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
     });
     const branchName = cleanText(req.body?.branchName, 100) || "Demo Digital Branch";
     const reference = "OPEN-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-    await accountOpeningApplications().insertOne({ reference, userId: String(created.insertedId), customerName: name.trim(), customerEmail: normalizedEmail, branchName, accountType: "SAVINGS_DEMO", status: "submitted", staffNote: "", decisionNote: "", createdAt: new Date(), updatedAt: new Date() });
+    await accountOpeningApplications().insertOne({
+      reference, userId: String(created.insertedId), customerName: name.trim(), customerEmail: normalizedEmail,
+      branchName, accountType, status: "submitted", kycMode: "SIMULATED",
+      mockKycChecklist: { identitySample: true, addressSample: !!cleanText(req.body?.address, 300), consent: true, status: "pending_review" },
+      demoProfile: { mobile, dateOfBirth, occupation: cleanText(req.body?.occupation, 80), nomineeName: cleanText(req.body?.nomineeName, 80), address: cleanText(req.body?.address, 300) },
+      staffNote: "", decisionNote: "", createdAt: new Date(), updatedAt: new Date()
+    });
     await audit({ id: String(created.insertedId), name: name.trim(), email: normalizedEmail }, "DEMO_ACCOUNT_APPLICATION_SUBMITTED", reference + " / " + branchName);
     res.status(201).json({ ok: true, message: "Registration complete. Your demo account application is awaiting branch review.", application: { reference, status: "submitted", branchName } });
   } catch (error) {
@@ -1263,7 +1276,7 @@ app.get("/sitemap.xml", (req, res) => {
   res.type("application/xml").send(xml);
 });
 
-app.get("/login/:role", (req, res) => roles.includes(req.params.role)
+app.get("/staff-login", (req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));\napp.get("/customer-login", (req, res) => res.redirect(302, "/login/customer"));\napp.get("/login/:role", (req, res) => roles.includes(req.params.role)
   ? res.sendFile(path.join(__dirname, "public", "login.html"))
   : res.sendStatus(404));
 app.get("/dashboard/:role", (req, res) => roles.includes(req.params.role)

@@ -4,7 +4,9 @@ const roleNames = {
   manager: "Branch Manager", cashier: "Cashier", headquarters: "Headquarters",
   admin: "Website Administrator"
 };
-const role = location.pathname.split("/").pop();
+const pathParts = location.pathname.split("/").filter(Boolean);
+const isEmployeeSelection = pathParts[0] === "staff-login";
+const role = isEmployeeSelection ? "" : pathParts[pathParts.length - 1];
 const showMessage = (selector, message) => {
   const element = $(selector);
   if (element) element.textContent = message;
@@ -34,52 +36,40 @@ function formatDate(value) {
 }
 
 if ($("#loginRole")) {
-  $("#loginRole").textContent = (roleNames[role] || "Portal") + " Login";
-  $("#loginDescription").textContent = role === "customer"
-    ? "Sign in or create a customer demo account."
-    : "Sign in with a demo account provisioned by Headquarters or Website Administration.";
-  if (role === "customer") $("#registerPanel").classList.remove("hidden");
-
-  $("#loginForm").addEventListener("submit", async event => {
-    event.preventDefault();
-    showMessage("#loginMessage", "Signing in…");
-    try {
-      const result = await api("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          role,
-          email: $("#email").value,
-          password: $("#password").value
-        })
-      });
-      location.href = "/dashboard/" + result.user.role;
-    } catch (error) {
-      showMessage("#loginMessage", error.message);
-    }
-  });
-
-  $("#registerForm")?.addEventListener("submit", async event => {
-    event.preventDefault();
-    showMessage("#registerMessage", "Creating account…");
-    try {
-      await api("/api/auth/register", {
-        method: "POST",
-        body: JSON.stringify({
-          name: $("#regName").value,
-          email: $("#regEmail").value,
-          password: $("#regPassword").value,
-          branchName: $("#regBranch").value
-        })
-      });
-      showMessage("#registerMessage", "Application submitted. Sign in to track branch review and approval.");
-      $("#email").value = $("#regEmail").value;
-      $("#password").value = $("#regPassword").value;
-    } catch (error) {
-      showMessage("#registerMessage", error.message);
-    }
-  });
+  if (isEmployeeSelection) {
+    $("#loginRole").textContent = "Staff & Administration Login";
+    $("#loginDescription").textContent = "Choose an authorized bank operations portal. Customer access is separate.";
+    $("#loginForm").classList.add("hidden");
+    $("#loginTabs").classList.add("hidden");
+    $("#registerPanel").classList.add("hidden");
+    $("#employeePortalSelection").classList.remove("hidden");
+  } else {
+    $("#employeePortalSelection").classList.add("hidden");
+    $("#loginRole").textContent = (roleNames[role] || "Portal") + " Login";
+    $("#loginDescription").textContent = role === "customer" ? "Sign in or create a customer demo account." : "Sign in with a demo account provisioned by Headquarters or Website Administration.";
+    $("#loginTabs").classList.add("hidden");
+    if (role === "customer") $("#registerPanel").classList.remove("hidden");
+    else $("#employeePortalBack").classList.remove("hidden");
+    $("#loginForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      showMessage("#loginMessage", "Signing in…");
+      try {
+        const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ role, email: $("#email").value, password: $("#password").value }) });
+        location.href = "/dashboard/" + result.user.role;
+      } catch (error) { showMessage("#loginMessage", error.message); }
+    });
+    $("#registerForm")?.addEventListener("submit", async event => {
+      event.preventDefault();
+      showMessage("#registerMessage", "Creating account…");
+      try {
+        await api("/api/auth/register", { method: "POST", body: JSON.stringify({ name: $("#regName").value, email: $("#regEmail").value, password: $("#regPassword").value, branchName: $("#regBranch").value, mobile: $("#regMobile").value, dateOfBirth: $("#regDob").value, accountType: $("#regAccountType").value, occupation: $("#regOccupation").value, nomineeName: $("#regNominee").value, address: $("#regAddress").value, demoConsent: $("#regConsent").checked }) });
+        showMessage("#registerMessage", "Application submitted. Sign in to track branch review and approval.");
+        $("#email").value = $("#regEmail").value;
+        $("#password").value = $("#regPassword").value;
+      } catch (error) { showMessage("#registerMessage", error.message); }
+    });
+  }
 }
-
 async function loadSiteSettingsForm() {
   const data = await api("/api/admin/site-settings");
   const settings = data.settings || {};
