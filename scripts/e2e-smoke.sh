@@ -68,7 +68,7 @@ login staff staff.ci@example.com ci-staff-password-123 "$STAFF_COOKIE"
 login cashier cashier.ci@example.com ci-cashier-password-123 "$CASHIER_COOKIE"
 request GET "$CASHIER_COOKIE" "/api/requests"
 expect 403 "$HTTP_CODE" "Cashier cannot access customer request records"
-request POST "" "/api/auth/register" '{"name":"CI Customer","email":"customer.ci@example.com","password":"ci-customer-password-123","branchName":"Bhopal Test"}'
+request POST "" "/api/auth/register" '{"name":"CI Customer","email":"customer.ci@example.com","password":"ci-customer-password-123","branchName":"Bhopal Test","mobile":"9000000001","dateOfBirth":"1995-01-01","accountType":"SAVINGS_DEMO","occupation":"Test User","nomineeName":"CI Nominee","address":"Fictional Test Address","demoConsent":true}'
 expect 201 "$HTTP_CODE" "Customer registration submits pending account application"
 jq -e '.application.status == "submitted" and (.application.reference | startswith("OPEN-"))' "$TMP_DIR/body.json" >/dev/null
 login customer customer.ci@example.com ci-customer-password-123 "$CUSTOMER_COOKIE"
@@ -87,7 +87,7 @@ request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Approved customer reads simulated banking account"
 jq -e '.account.mode == "DEMO" and .account.balance == 25000' "$TMP_DIR/body.json" >/dev/null
 CUSTOMER_ACCOUNT="$(jq -r '.account.accountNumber' "$TMP_DIR/body.json")"
-request POST "" "/api/auth/register" '{"name":"CI Beneficiary","email":"beneficiary.ci@example.com","password":"ci-beneficiary-password-123","branchName":"Bhopal Test"}'
+request POST "" "/api/auth/register" '{"name":"CI Beneficiary","email":"beneficiary.ci@example.com","password":"ci-beneficiary-password-123","branchName":"Bhopal Test","accountType":"SAVINGS_DEMO","demoConsent":true}'
 expect 201 "$HTTP_CODE" "Beneficiary registration submits account application"
 request GET "$STAFF_COOKIE" "/api/account-opening/queue"
 expect 200 "$HTTP_CODE" "Staff sees second account application"
