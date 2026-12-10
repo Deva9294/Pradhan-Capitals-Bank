@@ -1334,7 +1334,7 @@ function indiaDateKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 function employeeCode() {
-  return "PCB-EMP-" + Date.now().toString().slice(-8) + Math.floor(10 + Math.random() * 90);
+  return "PCB-EMP-" + Date.now().toString().slice(-8) + randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
 }
 const employeeRoles = ["branch", "manager", "staff", "cashier"];
 async function createEmployeeDemoAccount(employee, actor) {
@@ -1403,6 +1403,7 @@ app.post("/api/hr/my-leaves", permit(...employeeRoles), async (req, res) => {
     const fromDate = cleanText(req.body?.fromDate, 10), toDate = cleanText(req.body?.toDate, 10), reason = cleanText(req.body?.reason, 300);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || !reason) return res.status(400).json({ error: "Enter leave dates and reason." });
     const start = new Date(fromDate + "T00:00:00Z"), end = new Date(toDate + "T00:00:00Z");
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start.toISOString().slice(0, 10) !== fromDate || end.toISOString().slice(0, 10) !== toDate) return res.status(400).json({ error: "Enter real calendar dates." });
     const days = Math.round((end - start) / 86400000) + 1;
     if (!Number.isFinite(days) || days < 1 || days > 60) return res.status(400).json({ error: "Leave date range must be between 1 and 60 days." });
     const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
