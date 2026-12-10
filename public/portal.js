@@ -944,7 +944,7 @@ document.addEventListener("click", async event => {
   if (payButton) {
     const reference = prompt("Enter payout reference / voucher number:");
     if (!reference) return;
-    try { await api("/api/hr/payroll/" + encodeURIComponent(payButton.dataset.id) + "/pay", { method: "PATCH", body: JSON.stringify({ reference }) }); showMessage("#hrMessage", "Payout recorded as paid."); await loadHrOverview(); }
+    try { await api("/api/hr/payroll/" + encodeURIComponent(payButton.dataset.id) + "/pay", { method: "PATCH", body: JSON.stringify({ reference }) }); showMessage("#hrMessage", "Salary marked paid and credited to the employee HQ demo account."); await loadHrOverview(); }
     catch (error) { showMessage("#hrMessage", error.message); }
   }
 });
