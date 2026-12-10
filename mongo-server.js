@@ -1432,7 +1432,7 @@ app.patch("/api/hr/leaves/:id/decision", permit("headquarters"), async (req, res
         await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: "pending" }, $unset: { decidedBy: "", decidedAt: "" } });
         return res.status(409).json({ error: "Employee leave balance is no longer sufficient." });
       }
-      await users().updateOne({ _id: new ObjectId(leave.userId) }, { $inc: { leaveBalanceDays: -leave.days }, $set: { leaveBalanceDays: balance - leave.days } });
+      await users().updateOne({ _id: new ObjectId(leave.userId) }, { $set: { leaveBalanceDays: balance - leave.days } });
     }
     const updated = await leaveRequests().updateOne({ _id: leave._id, status: "processing" }, { $set: { status: decision === "approve" ? "approved" : "rejected" } });
     if (!updated.modifiedCount) return res.status(409).json({ error: "Leave request was already processed." });
