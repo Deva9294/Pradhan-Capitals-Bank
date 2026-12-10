@@ -1263,7 +1263,7 @@ app.get("/sitemap.xml", (req, res) => {
   res.type("application/xml").send(xml);
 });
 
-app.get("/login/:role", (req, res) => roles.includes(req.params.role)
+app.get("/staff-login", (req, res) => res.sendFile(path.join(__dirname, "public", "login.html")));\napp.get("/customer-login", (req, res) => res.redirect(302, "/login/customer"));\napp.get("/login/:role", (req, res) => roles.includes(req.params.role)
   ? res.sendFile(path.join(__dirname, "public", "login.html"))
   : res.sendStatus(404));
 app.get("/dashboard/:role", (req, res) => roles.includes(req.params.role)
