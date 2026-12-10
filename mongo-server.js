@@ -755,7 +755,7 @@ app.post("/api/banking/transfer", permitCustomerAccount, async (req, res) => {
     const accountNumber = cleanText(req.body?.accountNumber, 12);
     const amountPaise = paise(req.body?.amount);
     const note = cleanText(req.body?.note, 100);
-    if (!/^PCBD\d{12}$/.test(accountNumber) || !Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 5000000) {
+    if (!/^\d{12}$/.test(accountNumber) || !Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 5000000) {
       return res.status(400).json({ error: "Enter a valid demo account number and amount between ₹1 and ₹50,000." });
     }
     const sender = await ensureDemoAccount(req.session.user);
@@ -795,7 +795,7 @@ app.post("/api/banking/cash-operations", permit("cashier", "branch", "manager", 
     const type = req.body?.type;
     const amountPaise = paise(req.body?.amount);
     const note = cleanText(req.body?.note, 120);
-    if (!/^PCBD\d{12}$/.test(accountNumber) || !["cash_deposit", "cash_withdrawal"].includes(type) ||
+    if (!/^\d{12}$/.test(accountNumber) || !["cash_deposit", "cash_withdrawal"].includes(type) ||
         !Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 10000000) {
       return res.status(400).json({ error: "Invalid demo cash operation. Amount limit is ₹1–₹1,00,000." });
     }
@@ -878,7 +878,7 @@ app.post("/api/banking/beneficiaries", permitCustomerAccount, async (req, res) =
     const name = cleanText(req.body?.name, 60);
     const accountNumber = cleanText(req.body?.accountNumber, 12);
     const own = await ensureDemoAccount(req.session.user);
-    if (name.length < 2 || !/^PCBD\d{12}$/.test(accountNumber) || accountNumber === own.accountNumber) {
+    if (name.length < 2 || !/^\d{12}$/.test(accountNumber) || accountNumber === own.accountNumber) {
       return res.status(400).json({ error: "Enter a beneficiary name and a different valid demo account number." });
     }
     const target = await bankAccounts().findOne({ accountNumber, status: "active" }, { projection: { _id: 1 } });
