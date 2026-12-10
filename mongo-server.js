@@ -575,7 +575,7 @@ app.post("/api/account-opening/manual", permit("staff", "manager", "branch", "he
       ? cleanText(req.body?.branchName, 100)
       : (req.session.user.branchName || "");
     if (name.length < 2 || (emailInput && !emailOk(emailInput)) ||
-        (mobile && !/^\\d{10}$/.test(mobile)) ||
+        (mobile && !/^\d{10}$/.test(mobile)) ||
         !["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"].includes(accountType) ||
         !branchName) {
       return res.status(400).json({ error: "Enter a valid customer name, optional email/mobile, account type and assigned branch." });
