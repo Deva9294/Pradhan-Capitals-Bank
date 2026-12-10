@@ -62,7 +62,7 @@ if ($("#loginRole")) {
       event.preventDefault();
       showMessage("#registerMessage", "Creating account…");
       try {
-        await api("/api/auth/register", { method: "POST", body: JSON.stringify({ name: $("#regName").value, email: $("#regEmail").value, password: $("#regPassword").value, branchName: $("#regBranch").value }) });
+        await api("/api/auth/register", { method: "POST", body: JSON.stringify({ name: $("#regName").value, email: $("#regEmail").value, password: $("#regPassword").value, branchName: $("#regBranch").value, mobile: $("#regMobile").value, dateOfBirth: $("#regDob").value, accountType: $("#regAccountType").value, occupation: $("#regOccupation").value, nomineeName: $("#regNominee").value, address: $("#regAddress").value, demoConsent: $("#regConsent").checked }) });
         showMessage("#registerMessage", "Application submitted. Sign in to track branch review and approval.");
         $("#email").value = $("#regEmail").value;
         $("#password").value = $("#regPassword").value;
