@@ -4,7 +4,7 @@ const roleNames = {
   manager: "Branch Manager", cashier: "Cashier", headquarters: "Headquarters",
   admin: "Website Administrator"
 };
-const role = location.pathname.split("/").pop();
+const pathParts = location.pathname.split("/").filter(Boolean);\nconst isEmployeeSelection = pathParts[0] === "staff-login";\nconst role = isEmployeeSelection ? "" : pathParts[pathParts.length - 1];
 const showMessage = (selector, message) => {
   const element = $(selector);
   if (element) element.textContent = message;
@@ -33,7 +33,7 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
 
-if ($("#loginRole")) {
+if ($("#loginRole")) {\n  if (isEmployeeSelection) {\n    $("#loginRole").textContent = "Staff & Administration Login";\n    $("#loginDescription").textContent = "Choose an authorized bank operations portal. Customer access is separate.";\n    $("#loginForm").classList.add("hidden");\n    $("#loginTabs").classList.add("hidden");\n    $("#registerPanel").classList.add("hidden");\n    $("#employeePortalSelection").classList.remove("hidden");\n    $("#employeePortalBack").classList.add("hidden");\n  } else {\n    $("#employeePortalSelection").classList.add("hidden");\n    if (role !== "customer") $("#employeePortalBack").classList.remove("hidden");\n  }
   $("#loginRole").textContent = (roleNames[role] || "Portal") + " Login";
   $("#loginDescription").textContent = role === "customer"
     ? "Sign in or create a customer demo account."
