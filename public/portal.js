@@ -183,7 +183,7 @@ $("#manualAccountOpeningForm")?.addEventListener("submit", async event => {
   try {
     const result = await api("/api/account-opening/manual", { method: "POST", body: JSON.stringify({
       name: $("#walkinName").value, email: $("#walkinEmail").value, mobile: $("#walkinMobile").value,
-      accountType: $("#walkinAccountType").value, address: $("#walkinAddress").value
+      accountType: $("#walkinAccountType").value, branchName: $("#walkinBranch").value, address: $("#walkinAddress").value
     })});
     showMessage("#manualAccountOpeningMessage", "Application " + result.reference + " created. Awaiting manager/HQ approval.");
     event.target.reset();
@@ -376,6 +376,8 @@ async function loadPortal() {
     if (["headquarters", "manager", "branch", "staff"].includes(role)) await loadAccountOpening();
     if (["staff", "manager", "branch", "headquarters"].includes(role)) {
       $("#manualAccountOpeningCard").classList.remove("hidden");
+      if (role === "headquarters") $("#walkinBranchField").classList.remove("hidden");
+      else { $("#walkinBranch").value = user.branchName || ""; $("#walkinBranchField").classList.add("hidden"); }
       $("#branchPassbookCard").classList.remove("hidden");
     }
     if (["headquarters", "branch", "manager"].includes(role)) {
