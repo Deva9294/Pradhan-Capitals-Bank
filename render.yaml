@@ -5,7 +5,7 @@ services:
     plan: free
     # Keep these commands explicit for the existing Render service configuration.
     buildCommand: npm install
-    startCommand: node server.js
+    startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
