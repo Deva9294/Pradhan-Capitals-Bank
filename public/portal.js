@@ -455,6 +455,7 @@ async function loadPortal() {
     const role = user.role;
     if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeAttendanceCard").classList.remove("hidden"); await loadMyAttendance(); }
     if (role === "headquarters") { $("#hqHrCard").classList.remove("hidden"); await loadHrOverview(); }
+    if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeSelfServiceCard").classList.remove("hidden"); await loadEmployeeSelfService(); }
     if (["headquarters", "manager"].includes(role)) $("#createUserCard").classList.remove("hidden");
     if (role === "manager") {
       $("#newRole").innerHTML = '<option value="staff">Branch staff</option>';
@@ -521,10 +522,11 @@ $("#createUserForm")?.addEventListener("submit", async event => {
         password: $("#newPassword").value,
         role: $("#newRole").value,
         monthlySalary: $("#newSalary").value,
-        branchName: $("#newBranch").value
+        branchName: $("#newBranch").value,
+        photoData: await employeePhotoData($("#newEmployeePhoto").files[0])
       })
     });
-    showMessage("#createUserMessage", "Demo login created successfully.");
+    showMessage("#createUserMessage", "Employee login created. HQ review and employee account approval are pending.");
     event.target.reset();
     if (window.currentPortalRole === "manager") {
       $("#newBranch").value = $("#portalBranch").textContent;
@@ -888,6 +890,21 @@ $("#checkOutBtn")?.addEventListener("click", async () => {
   catch (error) { showMessage("#attendanceMessage", error.message); }
 });
 $("#refreshHr")?.addEventListener("click", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
+$("#refreshEmployeeSelf")?.addEventListener("click", () => loadEmployeeSelfService().catch(error => showMessage("#employeeLeaveMessage", error.message)));
+$("#downloadMyIdCard")?.addEventListener("click", printMyEmployeeCard);
+$("#employeeLeaveForm")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  try {
+    await api("/api/hr/my-leaves", { method: "POST", body: JSON.stringify({ fromDate: $("#leaveFrom").value, toDate: $("#leaveTo").value, reason: $("#leaveReason").value }) });
+    showMessage("#employeeLeaveMessage", "Leave request submitted to HQ.");
+    event.target.reset();
+    await loadEmployeeSelfService();
+  } catch (error) { showMessage("#employeeLeaveMessage", error.message); }
+});
+$("#mySalaryRows")?.addEventListener("click", event => {
+  const button = event.target.closest(".salary-slip-download");
+  if (button) printMySalarySlip(button.dataset.id);
+});
 $("#hrMonth")?.addEventListener("change", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
 $("#generatePayroll")?.addEventListener("click", async () => {
   try { const result = await api("/api/hr/payroll/generate", { method: "POST", body: JSON.stringify({ monthKey: $("#hrMonth").value }) }); showMessage("#hrMessage", result.message + " New records: " + result.created); await loadHrOverview(); }
@@ -898,6 +915,26 @@ document.addEventListener("click", async event => {
   const idButton = event.target.closest(".hr-id-card");
   const payButton = event.target.closest(".hr-payroll-pay");
   if (idButton) { printEmployeeCard(idButton.dataset.id); return; }
+  const employeeApprove = event.target.closest(".employee-account-approve");
+  const leaveDecision = event.target.closest(".hr-leave-decision");
+  if (employeeApprove) {
+    employeeApprove.disabled = true;
+    try {
+      const result = await api("/api/hr/employees/" + encodeURIComponent(employeeApprove.dataset.id) + "/approve-account", { method: "PATCH", body: "{}" });
+      showMessage("#hrMessage", "Employee approved. HQ demo account: " + result.accountNumber + " · " + result.ifsc);
+      await loadHrOverview();
+    } catch (error) { showMessage("#hrMessage", error.message); employeeApprove.disabled = false; }
+    return;
+  }
+  if (leaveDecision) {
+    leaveDecision.disabled = true;
+    try {
+      await api("/api/hr/leaves/" + encodeURIComponent(leaveDecision.dataset.id) + "/decision", { method: "PATCH", body: JSON.stringify({ decision: leaveDecision.dataset.decision }) });
+      showMessage("#hrMessage", "Leave decision saved.");
+      await loadHrLeaves();
+    } catch (error) { showMessage("#hrMessage", error.message); leaveDecision.disabled = false; }
+    return;
+  }
   if (salaryButton) {
     const input = document.querySelector('.hr-salary[data-id="' + CSS.escape(salaryButton.dataset.id) + '"]');
     try { await api("/api/hr/employees/" + encodeURIComponent(salaryButton.dataset.id) + "/salary", { method: "PATCH", body: JSON.stringify({ monthlySalary: input.value }) }); showMessage("#hrMessage", "Monthly salary saved."); await loadHrOverview(); }
