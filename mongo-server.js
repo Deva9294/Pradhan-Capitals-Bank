@@ -623,7 +623,7 @@ app.get("/api/branch/customers", permit("headquarters", "manager", "branch", "st
   try {
     const query = cleanText(req.query?.q, 80);
     if (query.length < 2) return res.status(400).json({ error: "Enter at least 2 characters to search customers." });
-    const escaped = query.replace(/[.*+?^$()|[\]\\]/g, "\\const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\app.patch("/api/account-opening/:id/review", permit("staff"), async (req, res) => {");");
+    const escaped = query.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
     const scope = req.session.user.role === "headquarters" ? {} : { branchName: req.session.user.branchName || "" };
     const matches = await users().find({
       ...scope, role: "customer",
