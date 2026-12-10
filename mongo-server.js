@@ -240,6 +240,7 @@ async function initialise() {
     beneficiaries().createIndex({ userId: 1, accountNumber: 1 }, { unique: true }),
     attendanceRecords().createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
     payrollRecords().createIndex({ userId: 1, monthKey: 1 }, { unique: true }),
+    users().createIndex({ employeeCode: 1 }, { unique: true, sparse: true }),
     fixedDeposits().createIndex({ userId: 1, status: 1, maturityAt: 1 }),
     recurringDeposits().createIndex({ userId: 1, status: 1, createdAt: -1 }),
     demoCards().createIndex({ userId: 1 }, { unique: true }),
@@ -1330,17 +1331,22 @@ const employeeRoles = ["branch", "manager", "staff", "cashier"];
 app.get("/api/hr/my-attendance", permit(...employeeRoles), async (req, res) => {
   try {
     const dateKey = indiaDateKey();
+    const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
+    if (employee && !employee.employeeCode) { employee.employeeCode = employeeCode(); await users().updateOne({ _id: employee._id, employeeCode: { $exists: false } }, { $set: { employeeCode: employee.employeeCode, monthlySalaryPaise: 0 } }); }
     const record = await attendanceRecords().findOne({ userId: req.session.user.id, dateKey });
-    res.json({ dateKey, employeeCode: req.session.user.employeeCode || null, attendance: record || null });
+    res.json({ dateKey, employeeCode: employee?.employeeCode || null, attendance: record || null });
   } catch (error) { res.status(500).json({ error: "Could not load attendance." }); }
 });
 app.post("/api/hr/attendance", permit(...employeeRoles), async (req, res) => {
   try {
     const action = req.body?.action, dateKey = indiaDateKey(), now = new Date();
+    const employee = await users().findOne({ _id: new ObjectId(req.session.user.id) });
+    if (!employee) return res.status(404).json({ error: "Employee profile not found." });
+    if (!employee.employeeCode) { employee.employeeCode = employeeCode(); await users().updateOne({ _id: employee._id, employeeCode: { $exists: false } }, { $set: { employeeCode: employee.employeeCode, monthlySalaryPaise: 0 } }); }
     if (!["check_in", "check_out"].includes(action)) return res.status(400).json({ error: "Choose check-in or check-out." });
     const filter = { userId: req.session.user.id, dateKey };
     if (action === "check_in") {
-      const record = { ...filter, employeeCode: req.session.user.employeeCode || "", employeeName: req.session.user.name, role: req.session.user.role, branchName: req.session.user.branchName || "", checkInAt: now, checkOutAt: null, createdAt: now };
+      const record = { ...filter, employeeCode: employee.employeeCode, employeeName: req.session.user.name, role: req.session.user.role, branchName: req.session.user.branchName || "", checkInAt: now, checkOutAt: null, createdAt: now };
       try { await attendanceRecords().insertOne(record); }
       catch (error) { if (error.code === 11000) return res.status(409).json({ error: "Today's attendance is already marked." }); throw error; }
     } else {
@@ -1392,7 +1398,7 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
     for (const employee of employees) {
       const presentDays = await attendanceRecords().countDocuments({ userId: String(employee._id), dateKey: { $regex: "^" + monthKey } });
       const monthlySalaryPaise = Number(employee.monthlySalaryPaise || 0);
-      const payablePaise = Math.round(monthlySalaryPaise * Math.min(presentDays, daysInMonth) / daysInMonth);
+      const payablePaise = monthlySalaryPaise; // HQ reviews attendance and confirms the fixed monthly salary before payout.
       try {
         await payrollRecords().insertOne({ userId: String(employee._id), employeeCode: employee.employeeCode || "", employeeName: employee.name, role: employee.role, branchName: employee.branchName || "", monthKey, presentDays, daysInMonth, monthlySalaryPaise, payablePaise, status: "pending", generatedBy: req.session.user.email, createdAt: new Date() });
         created += 1;
