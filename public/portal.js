@@ -151,9 +151,53 @@ async function loadAccountOpeningQueue() {
     let action = "—";
     if (role === "staff" && item.status === "submitted") action = '<button class="btn outline account-review" type="button" data-id="' + escapeHtml(item.id) + '">Mark reviewed</button>';
     if (["manager", "headquarters"].includes(role) && item.status === "under_review") action = '<button class="btn outline account-decision" data-decision="approve" type="button" data-id="' + escapeHtml(item.id) + '">Approve</button> <button class="btn outline account-decision" data-decision="reject" type="button" data-id="' + escapeHtml(item.id) + '">Reject</button>';
-    return "<tr><td>" + escapeHtml(item.reference) + "</td><td>" + escapeHtml(item.customerName) + "<br><small>" + escapeHtml(item.customerEmail) + "</small></td><td>" + escapeHtml(item.branchName) + "</td><td>" + escapeHtml(item.status.replaceAll("_", " ")) + "</td><td>" + escapeHtml(formatDate(item.createdAt)) + "</td><td>" + action + "</td></tr>";
+    return "<tr><td>" + escapeHtml(item.reference) + "</td><td>" + escapeHtml(item.customerName) + "<br><small>" + escapeHtml(item.customerEmail) + "</small><br><small>" + escapeHtml(item.mobile || "") + (item.manualEntry ? " · Walk-in" : "") + "</small></td><td>" + escapeHtml(item.branchName) + "</td><td>" + escapeHtml(item.status.replaceAll("_", " ")) + "</td><td>" + escapeHtml(formatDate(item.createdAt)) + "</td><td>" + action + "</td></tr>";
   }).join("") || '<tr><td colspan="6">No account applications in this queue.</td></tr>';
 }
+async function loadBranchPassbook() {
+  const accountNumber = $("#branchPassbookAccount").value.trim().toUpperCase();
+  const data = await api("/api/branch/passbook/" + encodeURIComponent(accountNumber));
+  const account = data.account, customer = data.customer;
+  const rows = (data.transactions || []).map(item =>
+    "<tr><td>" + escapeHtml(formatDate(item.date)) + "</td><td>" + escapeHtml(item.reference || "") +
+    "</td><td>" + escapeHtml(item.narration || "") + "</td><td>" + escapeHtml(item.direction) +
+    "</td><td>" + money(item.amount) + "</td><td>" + escapeHtml(item.status) + "</td></tr>"
+  ).join("") || '<tr><td colspan="6">No entries yet.</td></tr>';
+  $("#branchPassbookResult").innerHTML =
+    '<div class="row"><div><h3>' + escapeHtml(customer.name) + '</h3><p class="muted">' +
+    escapeHtml(account.accountNumber) + ' · ' + escapeHtml(account.accountType) + ' · ' +
+    escapeHtml(account.branchName) + '</p></div><button class="btn outline" id="printBranchPassbook" type="button">Print Passbook / Save PDF</button></div>' +
+    '<p><b>Demo balance:</b> ' + money(account.balance) + ' · <b>Status:</b> ' + escapeHtml(account.status) +
+    '</p><div class="tablewrap"><table><thead><tr><th>Date</th><th>Reference</th><th>Narration</th><th>Type</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  $("#branchPassbookResult").classList.remove("hidden");
+  $("#printBranchPassbook").addEventListener("click", () => {
+    const w = window.open("", "_blank");
+    if (!w) return showMessage("#branchPassbookMessage", "Allow pop-ups to print the passbook.");
+    w.document.write('<!doctype html><html><head><title>Demo Passbook</title><style>body{font:13px Arial;padding:24px}h1{margin:0}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #aaa;padding:7px;text-align:left;font-size:11px}.notice{border:1px solid #b45309;padding:9px;margin:14px 0}</style></head><body><h1>Pradhan Capitals Bank</h1><h2>Passbook / Account Statement — DEMO</h2><p>' + escapeHtml(customer.name) + ' · ' + escapeHtml(account.accountNumber) + '</p><p>Branch: ' + escapeHtml(account.branchName) + ' · Type: ' + escapeHtml(account.accountType) + '</p><p>Demo balance: ' + money(account.balance) + '</p><div class="notice">SIMULATION ONLY — NOT A REAL BANK STATEMENT OR PROOF OF FUNDS.</div><table><thead><tr><th>Date</th><th>Reference</th><th>Narration</th><th>Type</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></body></html>');
+    w.document.close(); w.focus(); w.print();
+  });
+}
+$("#manualAccountOpeningForm")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  showMessage("#manualAccountOpeningMessage", "Creating walk-in demo application…");
+  try {
+    const result = await api("/api/account-opening/manual", { method: "POST", body: JSON.stringify({
+      name: $("#walkinName").value, email: $("#walkinEmail").value, mobile: $("#walkinMobile").value,
+      accountType: $("#walkinAccountType").value, address: $("#walkinAddress").value
+    })});
+    showMessage("#manualAccountOpeningMessage", "Application " + result.reference + " created. Awaiting manager/HQ approval.");
+    event.target.reset();
+    await loadAccountOpeningQueue();
+  } catch (error) { showMessage("#manualAccountOpeningMessage", error.message); }
+});
+$("#branchPassbookForm")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  showMessage("#branchPassbookMessage", "Searching branch ledger…");
+  $("#branchPassbookResult").classList.add("hidden");
+  try { await loadBranchPassbook(); showMessage("#branchPassbookMessage", "Passbook loaded."); }
+  catch (error) { showMessage("#branchPassbookMessage", error.message); }
+});
+
 async function loadBanking() {
   const data = await api("/api/banking/account");
   const account = data.account;
@@ -330,6 +374,10 @@ async function loadPortal() {
       }
     }
     if (["headquarters", "manager", "branch", "staff"].includes(role)) await loadAccountOpening();
+    if (["staff", "manager", "branch", "headquarters"].includes(role)) {
+      $("#manualAccountOpeningCard").classList.remove("hidden");
+      $("#branchPassbookCard").classList.remove("hidden");
+    }
     if (["headquarters", "branch", "manager"].includes(role)) {
       $("#loanOperationsCard").classList.remove("hidden");
       $("#chequeBookQueue").classList.remove("hidden");
