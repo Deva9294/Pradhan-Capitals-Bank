@@ -1360,7 +1360,7 @@ app.post("/api/hr/attendance", permit(...employeeRoles), async (req, res) => {
 });
 app.get("/api/hr/overview", permit("headquarters"), async (req, res) => {
   try {
-    const monthKey = /^\\d{4}-\\d{2}$/.test(String(req.query.month || "")) ? req.query.month : indiaDateKey().slice(0, 7);
+    const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || "")) ? req.query.month : indiaDateKey().slice(0, 7);
     const employees = await users().find({ role: { $in: employeeRoles } }).sort({ branchName: 1, name: 1 }).toArray();
     for (const employee of employees) if (!employee.employeeCode) {
       employee.employeeCode = employeeCode();
@@ -1382,7 +1382,7 @@ app.patch("/api/hr/employees/:id/salary", permit("headquarters"), async (req, re
     const salary = Number(req.body?.monthlySalary);
     if (!Number.isFinite(salary) || salary < 0 || salary > 10000000) return res.status(400).json({ error: "Monthly salary must be between ₹0 and ₹1 crore." });
     const result = await users().updateOne({ _id: new ObjectId(req.params.id), role: { $in: employeeRoles } }, { $set: { monthlySalaryPaise: Math.round(salary * 100), updatedAt: new Date() } });
-    if (!result.modifiedCount) return res.status(404).json({ error: "Employee not found or salary unchanged." });
+    if (!result.matchedCount) return res.status(404).json({ error: "Employee not found." });
     await audit(req.session.user, "EMPLOYEE_SALARY_UPDATED", req.params.id + " / ₹" + salary);
     res.json({ ok: true });
   } catch (error) { res.status(500).json({ error: "Could not update salary." }); }
@@ -1390,7 +1390,7 @@ app.patch("/api/hr/employees/:id/salary", permit("headquarters"), async (req, re
 app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) => {
   try {
     const monthKey = String(req.body?.monthKey || "");
-    if (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return res.status(400).json({ error: "Choose a valid payroll month." });
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return res.status(400).json({ error: "Choose a valid payroll month." });
     const [year, month] = monthKey.split("-").map(Number);
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
     const employees = await users().find({ role: { $in: employeeRoles }, isActive: { $ne: false } }).toArray();
