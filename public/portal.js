@@ -322,6 +322,40 @@ async function loadCashOperations() {
       "</td><td>" + escapeHtml(item.status) + "</td><td>" + action + "</td></tr>";
   }).join("") || '<tr><td colspan="7">No cash operations.</td></tr>';
 }
+
+async function loadMyAttendance() {
+  const data = await api("/api/hr/my-attendance");
+  $("#attendanceDate").textContent = data.dateKey;
+  $("#myEmployeeCode").textContent = data.employeeCode || "Assigning code…";
+  const a = data.attendance;
+  $("#myAttendanceStatus").textContent = !a ? "Not marked" : a.checkOutAt ? "Completed" : "Checked in";
+  $("#checkInBtn").disabled = !!a;
+  $("#checkOutBtn").disabled = !a || !!a.checkOutAt;
+}
+async function loadHrOverview() {
+  const month = $("#hrMonth").value || new Date().toISOString().slice(0, 7);
+  $("#hrMonth").value = month;
+  const data = await api("/api/hr/overview?month=" + encodeURIComponent(month));
+  window.hrEmployees = data.employees;
+  $("#hrEmployeeRows").innerHTML = data.employees.map(e =>
+    '<tr><td>' + escapeHtml(e.employeeCode) + '</td><td>' + escapeHtml(e.name) + '<br><small>' + escapeHtml(e.role) + '</small></td><td>' + escapeHtml(e.branchName) + '</td><td><input class="hr-salary" type="number" min="0" step="0.01" data-id="' + escapeHtml(e.id) + '" value="' + Number(e.monthlySalary).toFixed(2) + '" style="width:110px"><button class="btn outline hr-save-salary" data-id="' + escapeHtml(e.id) + '" type="button">Save</button></td><td><button class="btn outline hr-id-card" data-id="' + escapeHtml(e.id) + '" type="button">Print ID</button></td></tr>'
+  ).join("") || '<tr><td colspan="5">No employees found.</td></tr>';
+  $("#hrAttendanceRows").innerHTML = data.attendance.map(a =>
+    '<tr><td>' + escapeHtml(a.dateKey) + '</td><td>' + escapeHtml(a.employeeName) + '<br><small>' + escapeHtml(a.employeeCode) + '</small></td><td>' + escapeHtml(a.branchName) + '</td><td>' + escapeHtml(a.checkInAt ? formatDate(a.checkInAt) : "—") + '</td><td>' + escapeHtml(a.checkOutAt ? formatDate(a.checkOutAt) : "—") + '</td></tr>'
+  ).join("") || '<tr><td colspan="5">No attendance entries for this month.</td></tr>';
+  $("#hrPayrollRows").innerHTML = data.payroll.map(p =>
+    '<tr><td>' + escapeHtml(p.employeeName) + '<br><small>' + escapeHtml(p.employeeCode) + '</small></td><td>' + p.presentDays + '</td><td>₹' + Number(p.payableAmount).toFixed(2) + '</td><td>' + escapeHtml(p.status) + '</td><td>' + (p.status === "pending" ? '<button class="btn hr-payroll-pay" data-id="' + escapeHtml(p.id) + '" type="button">Mark paid</button>' : escapeHtml(p.payoutReference || "Paid")) + '</td></tr>'
+  ).join("") || '<tr><td colspan="5">Generate payroll for this month to calculate payouts.</td></tr>';
+}
+function printEmployeeCard(id) {
+  const e = (window.hrEmployees || []).find(item => item.id === id);
+  if (!e) return;
+  const w = window.open("", "_blank", "width=520,height=700");
+  if (!w) { showMessage("#hrMessage", "Allow pop-ups to print employee ID cards."); return; }
+  w.document.write('<!doctype html><html><head><title>Employee ID Card</title><style>body{font:14px Arial;background:#f1f5f9;padding:28px}.card{width:340px;margin:auto;background:white;border:2px solid #0a1b4d;border-radius:16px;padding:22px;text-align:center}.logo{font-size:24px;font-weight:bold;color:#0a1b4d}.code{font-size:20px;font-weight:bold;letter-spacing:1px;margin:16px 0;color:#ff7a00}.line{border-top:1px solid #ddd;margin:14px 0}.muted{color:#64748b;font-size:12px}</style></head><body><div class="card"><div class="logo">PRADHAN CAPITALS BANK</div><div class="muted">EMPLOYEE IDENTITY CARD • DEMO</div><div class="code">' + escapeHtml(e.employeeCode) + '</div><h2>' + escapeHtml(e.name) + '</h2><p>' + escapeHtml(e.role.toUpperCase()) + '</p><div class="line"></div><p><b>Branch:</b> ' + escapeHtml(e.branchName) + '</p><p><b>Email:</b> ' + escapeHtml(e.email) + '</p><div class="line"></div><p class="muted">For internal demonstration use only. Not an official identity document.</p></div><script>window.onload=()=>window.print()</script></body></html>');
+  w.document.close();
+}
+
 async function loadPortal() {
   if (!$("#portalTitle")) return;
   try {
@@ -351,6 +385,8 @@ async function loadPortal() {
     ).join("");
 
     const role = user.role;
+    if (["staff", "manager", "cashier", "branch"].includes(role)) { $("#employeeAttendanceCard").classList.remove("hidden"); await loadMyAttendance(); }
+    if (role === "headquarters") { $("#hqHrCard").classList.remove("hidden"); await loadHrOverview(); }
     if (["headquarters", "manager"].includes(role)) $("#createUserCard").classList.remove("hidden");
     if (role === "manager") {
       $("#newRole").innerHTML = '<option value="staff">Branch staff</option>';
@@ -416,6 +452,7 @@ $("#createUserForm")?.addEventListener("submit", async event => {
         email: $("#newEmail").value,
         password: $("#newPassword").value,
         role: $("#newRole").value,
+        monthlySalary: $("#newSalary").value,
         branchName: $("#newBranch").value
       })
     });
@@ -773,3 +810,35 @@ $("#logoutBtn")?.addEventListener("click", async () => {
 
 loadPortal();
 
+
+$("#checkInBtn")?.addEventListener("click", async () => {
+  try { await api("/api/hr/attendance", { method: "POST", body: JSON.stringify({ action: "check_in" }) }); showMessage("#attendanceMessage", "Attendance check-in recorded."); await loadMyAttendance(); }
+  catch (error) { showMessage("#attendanceMessage", error.message); }
+});
+$("#checkOutBtn")?.addEventListener("click", async () => {
+  try { await api("/api/hr/attendance", { method: "POST", body: JSON.stringify({ action: "check_out" }) }); showMessage("#attendanceMessage", "Check-out recorded."); await loadMyAttendance(); }
+  catch (error) { showMessage("#attendanceMessage", error.message); }
+});
+$("#refreshHr")?.addEventListener("click", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
+$("#hrMonth")?.addEventListener("change", () => loadHrOverview().catch(error => showMessage("#hrMessage", error.message)));
+$("#generatePayroll")?.addEventListener("click", async () => {
+  try { const result = await api("/api/hr/payroll/generate", { method: "POST", body: JSON.stringify({ monthKey: $("#hrMonth").value }) }); showMessage("#hrMessage", result.message + " New records: " + result.created); await loadHrOverview(); }
+  catch (error) { showMessage("#hrMessage", error.message); }
+});
+document.addEventListener("click", async event => {
+  const salaryButton = event.target.closest(".hr-save-salary");
+  const idButton = event.target.closest(".hr-id-card");
+  const payButton = event.target.closest(".hr-payroll-pay");
+  if (idButton) { printEmployeeCard(idButton.dataset.id); return; }
+  if (salaryButton) {
+    const input = document.querySelector('.hr-salary[data-id="' + CSS.escape(salaryButton.dataset.id) + '"]');
+    try { await api("/api/hr/employees/" + encodeURIComponent(salaryButton.dataset.id) + "/salary", { method: "PATCH", body: JSON.stringify({ monthlySalary: input.value }) }); showMessage("#hrMessage", "Monthly salary saved."); await loadHrOverview(); }
+    catch (error) { showMessage("#hrMessage", error.message); }
+  }
+  if (payButton) {
+    const reference = prompt("Enter payout reference / voucher number:");
+    if (!reference) return;
+    try { await api("/api/hr/payroll/" + encodeURIComponent(payButton.dataset.id) + "/pay", { method: "PATCH", body: JSON.stringify({ reference }) }); showMessage("#hrMessage", "Payout recorded as paid."); await loadHrOverview(); }
+    catch (error) { showMessage("#hrMessage", error.message); }
+  }
+});

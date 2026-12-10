@@ -68,7 +68,7 @@ Deliver one coherent, mobile-first banking operations prototype. All roles work 
 
 ## Account and banking data model
 - Customer profile and customer relationship number (CIF-like demo ID).
-- Account: unique demo account serial, branch, product, demo IFSC-like code, currency INR, opening date, status, available/ledger balance in integer paise.
+- Account: unique 12-digit numeric-only demo account number, branch, product, demo IFSC-like code, currency INR, opening date, status, available/ledger balance in integer paise.
 - KYC case: mock-only status, checklist, evidence metadata, reviewer, review reason and expiry.
 - Ledger: immutable debit/credit entries, transaction reference, idempotency key, balance snapshot, actor and status.
 - Teller session: branch, cashier, opening/closing float, denominations, vouchers and reconciliation.
@@ -102,3 +102,11 @@ Deliver one coherent, mobile-first banking operations prototype. All roles work 
 
 ## Important naming
 Use terms such as “Demo Account Number”, “Demo IFSC”, “Simulated KYC”, “Simulated Cash Withdrawal” and “Illustrative Interest”. Never present these as valid banking credentials, regulated KYC or actual financial services.
+
+
+## Demo branch routing identifiers
+
+- Headquarters (HQ): `PCBD0000001` (demo IFSC; branch code `01`).
+- Rehti: `PCBD0000002` (demo IFSC; branch code `02`).
+- Demo account numbers contain exactly 12 digits and no letters or prefixes.
+- These identifiers are simulation-only and are not valid for real banking or payment networks.
