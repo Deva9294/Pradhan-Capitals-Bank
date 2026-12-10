@@ -321,8 +321,8 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
     const allowedAccountTypes = ["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"];
     if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 80 ||
         !emailOk(normalizedEmail) || typeof password !== "string" || password.length < 10 || password.length > 128 ||
-        !req.body?.demoConsent || (mobile && !/^\\d{10}$/.test(mobile)) ||
-        (dateOfBirth && !/^\\d{4}-\\d{2}-\\d{2}$/.test(dateOfBirth)) ||
+        !req.body?.demoConsent || (mobile && !/^\d{10}$/.test(mobile)) ||
+        (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) ||
         !allowedAccountTypes.includes(accountType)) {
       return res.status(400).json({ error: "Enter valid demo details, select an account type and confirm the demo-only consent." });
     }
