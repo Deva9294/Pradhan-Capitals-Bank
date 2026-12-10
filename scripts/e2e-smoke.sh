@@ -83,6 +83,11 @@ WALKIN_ACCOUNT="$(jq -r '.accountNumber' "$TMP_DIR/body.json")"
 request GET "$MANAGER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
 expect 200 "$HTTP_CODE" "Branch manager opens walk-in customer passbook"
 jq -e '.account.accountType == "CURRENT_DEMO" and .account.balance == 0 and .customer.name == "CI Walk-in Customer"' "$TMP_DIR/body.json" >/dev/null
+request GET "$MANAGER_COOKIE" "/api/branch/customers?q=CI%20Walk-in%20Customer"
+expect 200 "$HTTP_CODE" "Manager searches branch customer CIF records"
+jq -e --arg account "$WALKIN_ACCOUNT" 'any(.customers[]; .name == "CI Walk-in Customer" and .accountNumber == $account and .customerType == "Walk-in" and .demoBalance == 0)' "$TMP_DIR/body.json" >/dev/null
+request GET "$CASHIER_COOKIE" "/api/branch/customers?q=CI"
+expect 403 "$HTTP_CODE" "Cashier cannot search customer CIF records"
 request GET "$CASHIER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
 expect 403 "$HTTP_CODE" "Cashier cannot access branch passbook desk"
 request POST "" "/api/auth/register" '{"name":"CI Customer","email":"customer.ci@example.com","password":"ci-customer-password-123","branchName":"Bhopal Test","mobile":"9000000001","dateOfBirth":"1995-01-01","accountType":"SAVINGS_DEMO","occupation":"Test User","nomineeName":"CI Nominee","address":"Fictional Test Address","demoConsent":true}'

@@ -154,6 +154,18 @@ async function loadAccountOpeningQueue() {
     return "<tr><td>" + escapeHtml(item.reference) + "</td><td>" + escapeHtml(item.customerName) + "<br><small>" + escapeHtml(item.customerEmail) + "</small><br><small>" + escapeHtml(item.mobile || "") + (item.manualEntry ? " · Walk-in" : "") + "</small></td><td>" + escapeHtml(item.branchName) + "</td><td>" + escapeHtml(item.status.replaceAll("_", " ")) + "</td><td>" + escapeHtml(formatDate(item.createdAt)) + "</td><td>" + action + "</td></tr>";
   }).join("") || '<tr><td colspan="6">No account applications in this queue.</td></tr>';
 }
+async function loadBranchCustomers(query) {
+  const data = await api("/api/branch/customers?q=" + encodeURIComponent(query));
+  const rows = (data.customers || []).map(customer =>
+    "<tr><td><b>" + escapeHtml(customer.name) + "</b><br><small>" + escapeHtml(customer.email || "No email") + "</small></td>" +
+    "<td>" + escapeHtml(customer.mobile || "—") + "</td><td>" + escapeHtml(customer.customerType) +
+    "</td><td>" + escapeHtml(customer.branchName || "—") + "</td><td>" +
+    escapeHtml(customer.accountNumber || "Not yet opened") + (customer.accountType ? "<br><small>" + escapeHtml(customer.accountType) + "</small>" : "") +
+    "</td><td>" + escapeHtml((customer.accountStatus || "").replaceAll("_", " ")) + "</td><td>" +
+    (customer.demoBalance === null ? "—" : money(customer.demoBalance)) + "</td></tr>"
+  ).join("") || '<tr><td colspan="7">No matching customers found in your permitted scope.</td></tr>';
+  $("#branchCustomerRows").innerHTML = rows;
+}
 async function loadBranchPassbook() {
   const accountNumber = $("#branchPassbookAccount").value.trim().toUpperCase();
   const data = await api("/api/branch/passbook/" + encodeURIComponent(accountNumber));
@@ -196,6 +208,16 @@ $("#branchPassbookForm")?.addEventListener("submit", async event => {
   $("#branchPassbookResult").classList.add("hidden");
   try { await loadBranchPassbook(); showMessage("#branchPassbookMessage", "Passbook loaded."); }
   catch (error) { showMessage("#branchPassbookMessage", error.message); }
+});
+
+$("#branchCustomerSearchForm")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const query = $("#branchCustomerQuery").value.trim();
+  showMessage("#branchCustomerMessage", "Searching permitted customer records…");
+  try {
+    await loadBranchCustomers(query);
+    showMessage("#branchCustomerMessage", "Customer search completed.");
+  } catch (error) { showMessage("#branchCustomerMessage", error.message); }
 });
 
 async function loadBanking() {
@@ -376,6 +398,7 @@ async function loadPortal() {
     if (["headquarters", "manager", "branch", "staff"].includes(role)) await loadAccountOpening();
     if (role === "staff") $("#manualAccountOpeningCard").classList.remove("hidden");
     if (["staff", "manager", "branch", "headquarters"].includes(role)) $("#branchPassbookCard").classList.remove("hidden");
+    if (["staff", "manager", "branch", "headquarters"].includes(role)) $("#branchCustomerDesk").classList.remove("hidden");
     if (["headquarters", "branch", "manager"].includes(role)) {
       $("#loanOperationsCard").classList.remove("hidden");
       $("#chequeBookQueue").classList.remove("hidden");
