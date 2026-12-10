@@ -16,9 +16,11 @@ jobs:
     env:
       MONGODB_URI: mongodb://127.0.0.1:27017
       MONGODB_DB: pradhan_capitals_ci
-      SESSION_SECRET: ci-only-session-secret
-      BOOTSTRAP_ADMIN_EMAIL: admin@example.com
-      BOOTSTRAP_ADMIN_PASSWORD: ci-only-password-at-least-16
+      SESSION_SECRET: ci-only-session-secret-at-least-32-characters
+      BOOTSTRAP_SITE_ADMIN_EMAIL: site-admin@example.com
+      BOOTSTRAP_SITE_ADMIN_PASSWORD: ci-site-admin-password-at-least-16
+      BOOTSTRAP_ADMIN_EMAIL: hq@example.com
+      BOOTSTRAP_ADMIN_PASSWORD: ci-hq-password-at-least-16
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,12 +31,26 @@ jobs:
       - run: npm audit --audit-level=high
       - name: Check MongoDB API health
         run: |
-          npm start > /tmp/pradhan-bank.log 2>&1 &
+          npm start > /tmp/pradhan-bank-health.log 2>&1 &
           SERVER_PID=$!
           trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:3000/api/health | grep -q MongoDB; then exit 0; fi
+            if curl --fail --silent http://127.0.0.1:3000/api/health | grep -q '"database":"connected"'; then exit 0; fi
             sleep 2
           done
-          cat /tmp/pradhan-bank.log
+          cat /tmp/pradhan-bank-health.log
           exit 1
+      - name: Run complete demo banking workflow smoke test
+        run: |
+          npm start > /tmp/pradhan-bank-e2e.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health | grep -q '"database":"connected"'; then break; fi
+            sleep 2
+          done
+          if ! curl --fail --silent http://127.0.0.1:3000/api/health | grep -q '"database":"connected"'; then
+            cat /tmp/pradhan-bank-e2e.log
+            exit 1
+          fi
+          BASE_URL=http://127.0.0.1:3000 bash scripts/e2e-smoke.sh
