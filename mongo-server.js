@@ -93,17 +93,23 @@ function addMonths(date, months) {
   return result;
 }
 
+function demoIfscForBranch(branchName) {
+  const branch = String(branchName || "").trim().toLowerCase();
+  // DEMO routing codes only: HQ = 01, Rehti = 02.
+  return branch.includes("rehti") ? "PCBD0000002" : "PCBD0000001";
+}
+
 async function ensureDemoAccount(user) {
   let account = await bankAccounts().findOne({ userId: user.id });
   if (account) return account;
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const accountNumber = "PCBD" + String(Date.now()).slice(-8) + String(Math.floor(1000 + Math.random() * 9000));
+    const accountNumber = String(Date.now()).slice(-8) + String(Math.floor(1000 + Math.random() * 9000));
     try {
       await bankAccounts().insertOne({
         userId: user.id, accountNumber, accountType: "SAVINGS_DEMO",
         balancePaise: 2500000, // ₹25,000 demo opening balance
         currency: "INR", branchName: user.branchName || "Demo Digital Branch",
-        ifscDemo: "PCBD0000001", status: "active", createdAt: new Date()
+        ifscDemo: demoIfscForBranch(user.branchName), status: "active", createdAt: new Date()
       });
       account = await bankAccounts().findOne({ userId: user.id });
       await audit(user, "DEMO_ACCOUNT_OPENED", "Demo savings account " + accountNumber);
@@ -604,7 +610,7 @@ app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
 
 app.get("/api/branch/passbook/:accountNumber", permit("staff", "manager", "branch", "headquarters"), async (req, res) => {
   try {
-    const accountNumber = cleanText(req.params.accountNumber, 24).toUpperCase();
+    const accountNumber = cleanText(req.params.accountNumber, 12);
     const scope = req.session.user.role === "headquarters" ? {} : { branchName: req.session.user.branchName || "" };
     const account = await bankAccounts().findOne({ accountNumber, ...scope });
     if (!account) return res.status(404).json({ error: "Demo account not found in your branch." });
@@ -746,7 +752,7 @@ app.get("/api/banking/transactions", permitCustomerAccount, async (req, res) => 
 
 app.post("/api/banking/transfer", permitCustomerAccount, async (req, res) => {
   try {
-    const accountNumber = cleanText(req.body?.accountNumber, 30).toUpperCase();
+    const accountNumber = cleanText(req.body?.accountNumber, 12);
     const amountPaise = paise(req.body?.amount);
     const note = cleanText(req.body?.note, 100);
     if (!/^PCBD\d{12}$/.test(accountNumber) || !Number.isSafeInteger(amountPaise) || amountPaise < 100 || amountPaise > 5000000) {
@@ -785,7 +791,7 @@ app.post("/api/banking/transfer", permitCustomerAccount, async (req, res) => {
 
 app.post("/api/banking/cash-operations", permit("cashier", "branch", "manager", "headquarters"), async (req, res) => {
   try {
-    const accountNumber = cleanText(req.body?.accountNumber, 30).toUpperCase();
+    const accountNumber = cleanText(req.body?.accountNumber, 12);
     const type = req.body?.type;
     const amountPaise = paise(req.body?.amount);
     const note = cleanText(req.body?.note, 120);
@@ -870,7 +876,7 @@ app.get("/api/banking/beneficiaries", permitCustomerAccount, async (req, res) =>
 app.post("/api/banking/beneficiaries", permitCustomerAccount, async (req, res) => {
   try {
     const name = cleanText(req.body?.name, 60);
-    const accountNumber = cleanText(req.body?.accountNumber, 30).toUpperCase();
+    const accountNumber = cleanText(req.body?.accountNumber, 12);
     const own = await ensureDemoAccount(req.session.user);
     if (name.length < 2 || !/^PCBD\d{12}$/.test(accountNumber) || accountNumber === own.accountNumber) {
       return res.status(400).json({ error: "Enter a beneficiary name and a different valid demo account number." });
