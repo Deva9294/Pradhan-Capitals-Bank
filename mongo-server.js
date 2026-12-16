@@ -936,39 +936,50 @@ app.get("/api/banking/cash-operations", permit("cashier", "branch", "manager", "
 });
 
 app.patch("/api/banking/cash-operations/:id/approve", permit("headquarters", "manager"), async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid operation id." });
+  const actor = req.session.user;
+  const filter = { _id: new ObjectId(req.params.id), status: "pending" };
+  if (actor.role !== "headquarters") filter.branchName = actor.branchName || "";
+  const session = client.startSession();
   try {
-    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid operation id." });
-    const actor = req.session.user;
-    const filter = { _id: new ObjectId(req.params.id), status: "pending" };
-    if (actor.role !== "headquarters") filter.branchName = actor.branchName || "";
-    const operation = await cashOperations().findOne(filter);
-    if (!operation) return res.status(404).json({ error: "Pending operation not found in your branch." });
-    if (operation.createdBy === actor.email) return res.status(403).json({ error: "Maker-checker rule: you cannot approve your own cash entry." });
-    const delta = operation.type === "cash_deposit" ? operation.amountPaise : -operation.amountPaise;
-    const balanceFilter = { _id: operation.accountId, status: "active" };
-    if (delta < 0) balanceFilter.balancePaise = { $gte: operation.amountPaise };
-    const changed = await bankAccounts().updateOne(balanceFilter, { $inc: { balancePaise: delta }, $set: { updatedAt: new Date() } });
-    if (!changed.modifiedCount) return res.status(400).json({ error: "Insufficient demo balance or account unavailable." });
-    const reference = operation.reference;
-    try {
+    let reference = "";
+    await session.withTransaction(async () => {
+      const operation = await cashOperations().findOne(filter, { session });
+      if (!operation) throw Object.assign(new Error("Pending operation not found in your branch or already processed."), { statusCode: 409 });
+      if (operation.createdBy === actor.email) throw Object.assign(new Error("Maker-checker rule: you cannot approve your own cash entry."), { statusCode: 403 });
+      const delta = operation.type === "cash_deposit" ? operation.amountPaise : -operation.amountPaise;
+      const balanceFilter = { _id: operation.accountId, status: "active" };
+      if (delta < 0) balanceFilter.balancePaise = { $gte: operation.amountPaise };
+      const changed = await bankAccounts().updateOne(
+        balanceFilter,
+        { $inc: { balancePaise: delta }, $set: { updatedAt: new Date() } },
+        { session }
+      );
+      if (!changed.modifiedCount) throw Object.assign(new Error("Insufficient demo balance or account unavailable."), { statusCode: 400 });
+      const approved = await cashOperations().updateOne(
+        filter,
+        { $set: { status: "approved", approvedBy: actor.email, approvedAt: new Date() } },
+        { session }
+      );
+      if (!approved.modifiedCount) throw Object.assign(new Error("Cash operation was already processed."), { statusCode: 409 });
+      reference = operation.reference;
       await bankTransactions().insertOne({
         transferId: reference, accountId: operation.accountId, userId: operation.userId,
         direction: delta > 0 ? "credit" : "debit", type: operation.type,
         amountPaise: operation.amountPaise, counterparty: "BRANCH CASH DESK",
         reference, note: operation.note, status: "completed", createdAt: new Date(), actorEmail: actor.email
-      });
-      const approved = await cashOperations().updateOne(filter, { $set: { status: "approved", approvedBy: actor.email, approvedAt: new Date() } });
-      if (!approved.modifiedCount) throw new Error("Operation was already processed.");
-    } catch (error) {
-      await bankTransactions().deleteOne({ transferId: reference });
-      await bankAccounts().updateOne({ _id: operation.accountId }, { $inc: { balancePaise: -delta } });
-      throw error;
-    }
+      }, { session });
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
     await audit(actor, "DEMO_CASH_OPERATION_APPROVED", reference);
-    res.json({ ok: true, reference, status: "approved", mode: "DEMO" });
-  } catch (error) { res.status(500).json({ error: "Could not approve demo cash operation." }); }
+    return res.json({ ok: true, reference, status: "approved", mode: "DEMO" });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      error: error.statusCode ? error.message : "Could not approve demo cash operation. No partial cash entry was committed."
+    });
+  } finally {
+    await session.endSession();
+  }
 });
-
 
 
 // Customer conveniences: saved beneficiaries, fixed deposits and demo loan workflow.
