@@ -13,10 +13,11 @@ expect() {
   echo "PASS: $label"
 }
 request() {
-  local method="$1" cookie="$2" path="$3" payload="${4:-}"
+  local method="$1" cookie="$2" path="$3" payload="${4:-}" idempotency_key="${5:-}"
   local args=(-sS -o "$TMP_DIR/body.json" -w "%{http_code}" -X "$method" "$BASE_URL$path")
   if [[ -n "$cookie" ]]; then args+=(-b "$cookie" -c "$cookie"); fi
   if [[ -n "$payload" ]]; then args+=(-H "Content-Type: application/json" -d "$payload"); fi
+  if [[ -n "$idempotency_key" ]]; then args+=(-H "Idempotency-Key: $idempotency_key"); fi
   HTTP_CODE="$(curl "${args[@]}")"
 }
 login() {
@@ -123,9 +124,15 @@ expect 200 "$HTTP_CODE" "Customer reads saved beneficiaries"
 jq -e --arg account "$BENEFICIARY_ACCOUNT" 'any(.beneficiaries[]; .accountNumber == $account)' "$TMP_DIR/body.json" >/dev/null
 BENEFICIARY_COOKIE="$TMP_DIR/beneficiary.cookie"
 login customer beneficiary.ci@example.com ci-beneficiary-password-123 "$BENEFICIARY_COOKIE"
-request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:500,note:"CI transfer"}')"
-expect 201 "$HTTP_CODE" "Internal demo transfer"
+TRANSFER_PAYLOAD="$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:500,note:"CI transfer"}')"
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$TRANSFER_PAYLOAD" "ci-transfer-key-000001"
+expect 201 "$HTTP_CODE" "Internal demo transfer with idempotency key"
 TRANSFER_REF="$(jq -r '.reference' "$TMP_DIR/body.json")"
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$TRANSFER_PAYLOAD" "ci-transfer-key-000001"
+expect 201 "$HTTP_CODE" "Repeated transfer request returns original result"
+jq -e --arg ref "$TRANSFER_REF" '.reference == $ref and .replayed == true' "$TMP_DIR/body.json" >/dev/null
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:600,note:"Different details"}')" "ci-transfer-key-000001"
+expect 409 "$HTTP_CODE" "Idempotency key cannot be reused with different transfer details"
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Sender demo balance updated"
 jq -e '.account.balance == 24500' "$TMP_DIR/body.json" >/dev/null
