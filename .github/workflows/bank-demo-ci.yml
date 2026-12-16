@@ -9,16 +9,6 @@ on:
 jobs:
   validate-and-smoke:
     runs-on: ubuntu-latest
-    services:
-      mongodb:
-        image: mongo:7
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,7 +24,7 @@ jobs:
         env:
           NODE_ENV: test
           PORT: 3000
-          MONGODB_URI: mongodb://127.0.0.1:27017
+          MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
           MONGODB_DB: pradhan_capitals_ci
           SESSION_SECRET: ci-only-session-secret-with-more-than-32-characters
           BOOTSTRAP_SITE_ADMIN_EMAIL: site-admin@example.com
@@ -42,6 +32,20 @@ jobs:
           BOOTSTRAP_ADMIN_EMAIL: hq@example.com
           BOOTSTRAP_ADMIN_PASSWORD: ci-hq-password-123456789
         run: |
+          docker run -d --name pradhan-mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for attempt in $(seq 1 30); do
+            if docker exec pradhan-mongo mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' | grep -q 1; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec pradhan-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})' || true
+          for attempt in $(seq 1 30); do
+            if docker exec pradhan-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true; then
+              break
+            fi
+            sleep 2
+          done
           npm start > /tmp/pradhan-capitals-server.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT

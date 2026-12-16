@@ -13,10 +13,11 @@ expect() {
   echo "PASS: $label"
 }
 request() {
-  local method="$1" cookie="$2" path="$3" payload="${4:-}"
+  local method="$1" cookie="$2" path="$3" payload="${4:-}" idempotency_key="${5:-}"
   local args=(-sS -o "$TMP_DIR/body.json" -w "%{http_code}" -X "$method" "$BASE_URL$path")
   if [[ -n "$cookie" ]]; then args+=(-b "$cookie" -c "$cookie"); fi
   if [[ -n "$payload" ]]; then args+=(-H "Content-Type: application/json" -d "$payload"); fi
+  if [[ -n "$idempotency_key" ]]; then args+=(-H "Idempotency-Key: $idempotency_key"); fi
   HTTP_CODE="$(curl "${args[@]}")"
 }
 login() {
@@ -123,9 +124,15 @@ expect 200 "$HTTP_CODE" "Customer reads saved beneficiaries"
 jq -e --arg account "$BENEFICIARY_ACCOUNT" 'any(.beneficiaries[]; .accountNumber == $account)' "$TMP_DIR/body.json" >/dev/null
 BENEFICIARY_COOKIE="$TMP_DIR/beneficiary.cookie"
 login customer beneficiary.ci@example.com ci-beneficiary-password-123 "$BENEFICIARY_COOKIE"
-request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:500,note:"CI transfer"}')"
-expect 201 "$HTTP_CODE" "Internal demo transfer"
+TRANSFER_PAYLOAD="$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:500,note:"CI transfer"}')"
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$TRANSFER_PAYLOAD" "ci-transfer-key-000001"
+expect 201 "$HTTP_CODE" "Internal demo transfer with idempotency key"
 TRANSFER_REF="$(jq -r '.reference' "$TMP_DIR/body.json")"
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$TRANSFER_PAYLOAD" "ci-transfer-key-000001"
+expect 201 "$HTTP_CODE" "Repeated transfer request returns original result"
+jq -e --arg ref "$TRANSFER_REF" '.reference == $ref and .replayed == true' "$TMP_DIR/body.json" >/dev/null
+request POST "$CUSTOMER_COOKIE" "/api/banking/transfer" "$(jq -nc --arg accountNumber "$BENEFICIARY_ACCOUNT" '{accountNumber:$accountNumber,amount:600,note:"Different details"}')" "ci-transfer-key-000001"
+expect 409 "$HTTP_CODE" "Idempotency key cannot be reused with different transfer details"
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Sender demo balance updated"
 jq -e '.account.balance == 24500' "$TMP_DIR/body.json" >/dev/null
@@ -135,6 +142,11 @@ jq -e '.account.balance == 25500' "$TMP_DIR/body.json" >/dev/null
 request GET "$CUSTOMER_COOKIE" "/api/banking/transactions"
 expect 200 "$HTTP_CODE" "Demo passbook statement"
 jq -e --arg ref "$TRANSFER_REF" 'any(.transactions[]; .reference == $ref and .direction == "debit")' "$TMP_DIR/body.json" >/dev/null
+request GET "$HQ_COOKIE" "/api/banking/reconciliation"
+expect 200 "$HTTP_CODE" "HQ runs demo ledger reconciliation"
+jq -e '.mode == "DEMO" and .summary.accounts > 0 and (.accounts | length) == .summary.accounts' "$TMP_DIR/body.json" >/dev/null
+request GET "$MANAGER_COOKIE" "/api/banking/reconciliation"
+expect 403 "$HTTP_CODE" "Branch manager cannot access HQ-wide reconciliation"
 request POST "$CUSTOMER_COOKIE" "/api/requests" '{"type":"account_information","branchName":"Bhopal Test","note":"Automated CI request"}'
 expect 201 "$HTTP_CODE" "Customer creates demo request"
 REQUEST_REF="$(jq -r '.request.reference' "$TMP_DIR/body.json")"
@@ -214,7 +226,9 @@ expect 403 "$HTTP_CODE" "Cashier cannot approve own cash entry"
 request PATCH "$BRANCH_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
 expect 403 "$HTTP_CODE" "Branch operator cannot approve cash entry"
 request PATCH "$MANAGER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
-expect 200 "$HTTP_CODE" "Manager approves branch cash deposit"
+expect 200 "$HTTP_CODE" "Manager approves branch cash deposit atomically"
+request PATCH "$MANAGER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
+expect 409 "$HTTP_CODE" "Duplicate cash approval is rejected without second balance change"
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Approved cash deposit updates demo balance"
 jq -e --argjson before "$BALANCE_AFTER_EMI" '.account.balance == ($before + 100)' "$TMP_DIR/body.json" >/dev/null
