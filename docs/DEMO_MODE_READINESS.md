@@ -70,3 +70,11 @@ The smoke test creates disposable test users and checks account-opening approval
 ## Not production-ready
 
 The current demo uses application-level compensating writes for some multi-document operations and has not had an independent financial systems or security audit. Before any regulated integration, design and test database transactions/idempotency, immutable double-entry ledger controls, reconciliation, fraud monitoring, maker-checker approvals, regulatory disclosures, privacy/retention controls, incident response, backups and disaster recovery with qualified specialists.
+
+
+## Ledger hardening update (demo scope)
+- Internal customer-to-customer demo transfers now run in a MongoDB multi-document transaction. Account debit, beneficiary credit, both ledger legs and the idempotency result commit or roll back together.
+- Transfer requests accept an `Idempotency-Key` header. The customer portal creates one key per submission; replaying the same key and same details returns the original result, while reusing it with different details is rejected. Keys expire after 30 days.
+- A HQ-only `GET /api/banking/reconciliation` report compares each account balance with its recorded opening balance plus ledger credits less ledger debits. Accounts created before opening-balance tracking was introduced are explicitly marked `opening_balance_missing`; do not treat them as reconciled.
+- MongoDB transactions require a replica set or sharded cluster (for example, MongoDB Atlas). A standalone MongoDB deployment will reject the transfer transaction; no fallback to non-atomic balance updates is performed.
+- Cash, FD/RD, loan disbursement and EMI workflows still need conversion to the same transactional/idempotent pattern and require separate integration tests. This update does not make the platform production-ready or suitable for real funds.
