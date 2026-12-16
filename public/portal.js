@@ -568,7 +568,7 @@ $("#demoTransferForm")?.addEventListener("submit", async event => {
   showMessage("#transferMessage", "Processing internal demo transfer…");
   try {
     const result = await api("/api/banking/transfer", {
-      method: "POST", body: JSON.stringify({
+      method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({
         accountNumber: $("#transferAccount").value,
         amount: $("#transferAmount").value,
         note: $("#transferNote").value
