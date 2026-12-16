@@ -681,10 +681,10 @@ app.patch("/api/account-opening/:id/decision", permit("headquarters", "manager")
       return res.json({ ok: true, status: "rejected" });
     }
     try {
-      const customerId = customer?.customerId || ("PCB-CIF-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase());
-      await users().updateOne({ _id: new ObjectId(application.userId) }, { $set: { accountOpeningStatus: "approved", branchName: application.branchName, customerId } });
       const customer = await users().findOne({ _id: new ObjectId(application.userId), role: "customer" });
       if (!customer) throw new Error("Customer profile not found.");
+      const customerId = customer.customerId || ("PCB-CIF-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase());
+      await users().updateOne({ _id: new ObjectId(application.userId) }, { $set: { accountOpeningStatus: "approved", branchName: application.branchName, customerId } });
       const account = await ensureDemoAccount({ id: application.userId, name: customer.name, email: customer.email, role: "customer", branchName: application.branchName });
       if (application.manualEntry) await bankAccounts().updateOne({ _id: account._id }, { $set: { accountType: application.accountType || "SAVINGS_DEMO", balancePaise: 0, branchName: application.branchName, openedBy: req.session.user.email, openingChannel: "BRANCH_WALK_IN" } });
       await accountOpeningApplications().updateOne({ _id: application._id, status: "approving" }, { $set: { status: "approved", accountNumber: account.accountNumber, updatedAt: new Date() } });
