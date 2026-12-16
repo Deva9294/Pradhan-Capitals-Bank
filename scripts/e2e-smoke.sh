@@ -226,7 +226,9 @@ expect 403 "$HTTP_CODE" "Cashier cannot approve own cash entry"
 request PATCH "$BRANCH_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
 expect 403 "$HTTP_CODE" "Branch operator cannot approve cash entry"
 request PATCH "$MANAGER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
-expect 200 "$HTTP_CODE" "Manager approves branch cash deposit"
+expect 200 "$HTTP_CODE" "Manager approves branch cash deposit atomically"
+request PATCH "$MANAGER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
+expect 409 "$HTTP_CODE" "Duplicate cash approval is rejected without second balance change"
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Approved cash deposit updates demo balance"
 jq -e --argjson before "$BALANCE_AFTER_EMI" '.account.balance == ($before + 100)' "$TMP_DIR/body.json" >/dev/null
