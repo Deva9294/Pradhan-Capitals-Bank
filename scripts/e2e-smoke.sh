@@ -48,7 +48,7 @@ login headquarters "$BOOTSTRAP_ADMIN_EMAIL" "$BOOTSTRAP_ADMIN_PASSWORD" "$HQ_COO
 create_user() {
   local cookie="$1" name="$2" email="$3" role="$4" branch="$5" password="$6" expected="$7" label="$8"
   local payload
-  payload="$(jq -nc --arg name "$name" --arg email "$email" --arg role "$role" --arg branchName "$branch" --arg password "$password" '{name:$name,email:$email,role:$role,branchName:$branchName,password:$password}')"
+  payload="$(jq -nc --arg name "$name" --arg email "$email" --arg role "$role" --arg branchName "$branch" --arg password "$password" '{name:$name,email:$email,role:$role,branchName:$branchName,password:$password,photoData:"data:image/jpeg;base64,AA=="}')"
   request POST "$cookie" "/api/portal/users" "$payload"
   expect "$expected" "$HTTP_CODE" "$label"
 }
