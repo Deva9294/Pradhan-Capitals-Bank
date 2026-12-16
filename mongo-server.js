@@ -592,10 +592,14 @@ app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
     const name = cleanText(req.body?.name, 80);
     const emailInput = cleanText(req.body?.email, 160).toLowerCase();
     const mobile = cleanText(req.body?.mobile, 10);
+    const photoData = cleanText(req.body?.photoData, 1400000);
+    const signatureData = cleanText(req.body?.signatureData, 1400000);
+    const validSampleImage = value => !value || /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
     const accountType = req.body?.accountType;
     const branchName = req.session.user.branchName || "";
     if (name.length < 2 || (emailInput && !emailOk(emailInput)) ||
         (mobile && !/^\d{10}$/.test(mobile)) ||
+        !validSampleImage(photoData) || !validSampleImage(signatureData) ||
         !["SAVINGS_DEMO", "CURRENT_DEMO", "SALARY_DEMO", "BASIC_DEMO"].includes(accountType) ||
         !branchName) {
       return res.status(400).json({ error: "Enter a valid customer name, optional email/mobile, account type and assigned branch." });
@@ -613,7 +617,7 @@ app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
       customerEmail: email, mobile, branchName, accountType,
       status: "submitted", manualEntry: true, kycMode: "SIMULATED",
       mockKycChecklist: { identitySample: false, addressSample: false, consent: true, status: "pending_review" },
-      demoProfile: { mobile, address: cleanText(req.body?.address, 300) },
+      demoProfile: { mobile, address: cleanText(req.body?.address, 300), photoData, signatureData },
       staffNote: "", decisionNote: "", createdBy: req.session.user.email,
       createdAt: new Date(), updatedAt: new Date()
     });
@@ -624,17 +628,26 @@ app.post("/api/account-opening/manual", permit("staff"), async (req, res) => {
   }
 });
 
-app.get("/api/branch/passbook/:accountNumber", permit("staff", "manager", "branch", "headquarters"), async (req, res) => {
+app.get("/api/branch/passbook/:accountNumber", permit("staff", "manager", "branch", "headquarters", "cashier"), async (req, res) => {
   try {
     const accountNumber = cleanText(req.params.accountNumber, 12);
     const scope = req.session.user.role === "headquarters" ? {} : { branchName: req.session.user.branchName || "" };
     const account = await bankAccounts().findOne({ accountNumber, ...scope });
     if (!account) return res.status(404).json({ error: "Demo account not found in your branch." });
-    const customer = await users().findOne({ _id: new ObjectId(account.userId), role: "customer" }, { projection: { name: 1, email: 1, mobile: 1 } });
+    const customer = await users().findOne({ _id: new ObjectId(account.userId), role: "customer" }, { projection: { name: 1, email: 1, mobile: 1, customerId: 1, profilePhotoData: 1 } });
+    if (!customer) return res.status(404).json({ error: "Customer profile not found for this demo account." });
+    const [application, card, chequeItems] = await Promise.all([
+      accountOpeningApplications().findOne({ userId: String(customer._id) }, { sort: { createdAt: -1 } }),
+      demoCards().findOne({ userId: String(customer._id) }),
+      chequeBooks().find({ userId: String(customer._id) }).sort({ createdAt: -1 }).limit(20).toArray()
+    ]);
     const transactions = await bankTransactions().find({ accountId: account._id }).sort({ createdAt: 1 }).limit(500).toArray();
+    const profile = application?.demoProfile || {};
     res.json({
-      account: { accountNumber: account.accountNumber, accountType: account.accountType, branchName: account.branchName, status: account.status, balance: inr(account.balancePaise), createdAt: account.createdAt },
-      customer: { name: customer?.name || "Demo customer", email: customer?.email || "", mobile: customer?.mobile || "" },
+      account: { accountNumber: account.accountNumber, accountType: account.accountType, branchName: account.branchName, ifscDemo: account.ifscDemo || demoIfscForBranch(account.branchName), status: account.status, balance: inr(account.balancePaise), createdAt: account.createdAt },
+      customer: { customerId: customer.customerId || "Pending", name: customer.name || "Demo customer", email: customer.email || "", mobile: profile.mobile || customer.mobile || "", address: profile.address || "", photoData: profile.photoData || customer.profilePhotoData || "", signatureData: profile.signatureData || "" },
+      debitCard: card ? { reference: card.reference, last4: card.last4, status: card.status, cardType: card.cardType } : null,
+      chequeBooks: chequeItems.map(item => ({ reference: item.reference, leaves: item.leaves, status: item.status, requestedAt: item.createdAt, issuedAt: item.issuedAt || null })),
       transactions: transactions.map(item => ({ date: item.createdAt, reference: item.reference, narration: item.note || item.type, direction: item.direction, amount: inr(item.amountPaise), status: item.status })),
       mode: "DEMO"
     });
@@ -668,7 +681,8 @@ app.patch("/api/account-opening/:id/decision", permit("headquarters", "manager")
       return res.json({ ok: true, status: "rejected" });
     }
     try {
-      await users().updateOne({ _id: new ObjectId(application.userId) }, { $set: { accountOpeningStatus: "approved", branchName: application.branchName } });
+      const customerId = customer?.customerId || ("PCB-CIF-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase());
+      await users().updateOne({ _id: new ObjectId(application.userId) }, { $set: { accountOpeningStatus: "approved", branchName: application.branchName, customerId } });
       const customer = await users().findOne({ _id: new ObjectId(application.userId), role: "customer" });
       if (!customer) throw new Error("Customer profile not found.");
       const account = await ensureDemoAccount({ id: application.userId, name: customer.name, email: customer.email, role: "customer", branchName: application.branchName });
@@ -846,7 +860,7 @@ app.get("/api/banking/cash-operations", permit("cashier", "branch", "manager", "
   } catch (error) { res.status(500).json({ error: "Could not load cash operations." }); }
 });
 
-app.patch("/api/banking/cash-operations/:id/approve", permit("headquarters", "branch", "manager"), async (req, res) => {
+app.patch("/api/banking/cash-operations/:id/approve", permit("headquarters", "manager"), async (req, res) => {
   try {
     if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid operation id." });
     const actor = req.session.user;
@@ -854,6 +868,7 @@ app.patch("/api/banking/cash-operations/:id/approve", permit("headquarters", "br
     if (actor.role !== "headquarters") filter.branchName = actor.branchName || "";
     const operation = await cashOperations().findOne(filter);
     if (!operation) return res.status(404).json({ error: "Pending operation not found in your branch." });
+    if (operation.createdBy === actor.email) return res.status(403).json({ error: "Maker-checker rule: you cannot approve your own cash entry." });
     const delta = operation.type === "cash_deposit" ? operation.amountPaise : -operation.amountPaise;
     const balanceFilter = { _id: operation.accountId, status: "active" };
     if (delta < 0) balanceFilter.balancePaise = { $gte: operation.amountPaise };
