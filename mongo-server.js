@@ -1119,7 +1119,7 @@ app.post("/api/banking/fixed-deposits", permitCustomerAccount, async (req, res) 
   } finally {
     await session.endSession();
   }
-}
+});
 
 app.get("/api/banking/recurring-deposits", permitCustomerAccount, async (req, res) => {
   try {
