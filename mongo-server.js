@@ -1638,48 +1638,50 @@ app.post("/api/hr/payroll/generate", permit("headquarters"), async (req, res) =>
   } catch (error) { res.status(500).json({ error: "Could not generate payroll." }); }
 });
 app.patch("/api/hr/payroll/:id/pay", permit("headquarters"), async (req, res) => {
-  let creditedAccount = null, salaryTransactionId = null, claimedPayroll = null;
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid payroll record." });
+  const reference = cleanText(req.body?.reference, 80);
+  if (!reference) return res.status(400).json({ error: "Enter payout reference or voucher number." });
+  const payrollId = new ObjectId(req.params.id);
+  const actor = req.session.user;
+  const session = client.startSession();
+  let resultPayload = null;
   try {
-    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid payroll record." });
-    const reference = cleanText(req.body?.reference, 80);
-    if (!reference) return res.status(400).json({ error: "Enter payout reference or voucher number." });
-    claimedPayroll = await payrollRecords().findOneAndUpdate(
-      { _id: new ObjectId(req.params.id), status: "pending" },
-      { $set: { status: "processing", payoutReference: reference, processingBy: req.session.user.email, processingAt: new Date() } },
-      { returnDocument: "after" }
-    );
-    if (!claimedPayroll) return res.status(409).json({ error: "Payroll already paid or not found." });
-    const account = await bankAccounts().findOne({ userId: claimedPayroll.userId, employeeAccount: true, status: "active" });
-    if (!account) {
-      await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } });
-      claimedPayroll = null;
-      return res.status(409).json({ error: "HQ-approved employee salary account is not available." });
-    }
-    const amountPaise = Number(claimedPayroll.payablePaise || 0);
-    if (!Number.isSafeInteger(amountPaise) || amountPaise < 0) throw new Error("Invalid payroll amount.");
-    salaryTransactionId = randomUUID();
-    await bankTransactions().insertOne({
-      transferId: salaryTransactionId, accountId: account._id, userId: claimedPayroll.userId,
-      direction: "credit", type: "SALARY_CREDIT", amountPaise, reference,
-      note: "Demo salary credit for " + claimedPayroll.monthKey, status: "completed",
-      createdAt: new Date(), actorEmail: req.session.user.email
-    });
-    const balanceUpdate = await bankAccounts().updateOne({ _id: account._id, status: "active" }, { $inc: { balancePaise: amountPaise }, $set: { updatedAt: new Date() } });
-    if (!balanceUpdate.modifiedCount) throw new Error("Could not credit employee demo account.");
-    creditedAccount = account._id;
-    const paid = await payrollRecords().updateOne(
-      { _id: claimedPayroll._id, status: "processing" },
-      { $set: { status: "paid", paidAt: new Date(), paidBy: req.session.user.email, salaryTransactionId }, $unset: { processingBy: "", processingAt: "" } }
-    );
-    if (!paid.modifiedCount) throw new Error("Could not complete payroll record.");
-    await audit(req.session.user, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account").catch(() => {});
-    claimedPayroll = null;
-    res.json({ ok: true, creditedAmount: inr(amountPaise), accountNumber: account.accountNumber });
+    await session.withTransaction(async () => {
+      const payroll = await payrollRecords().findOne({ _id: payrollId, status: "pending" }, { session });
+      if (!payroll) throw Object.assign(new Error("Payroll already paid or not found."), { statusCode: 409 });
+      const account = await bankAccounts().findOne({ userId: payroll.userId, employeeAccount: true, status: "active" }, { session });
+      if (!account) throw Object.assign(new Error("HQ-approved employee salary account is not available."), { statusCode: 409 });
+      const amountPaise = Number(payroll.payablePaise || 0);
+      if (!Number.isSafeInteger(amountPaise) || amountPaise < 0) throw Object.assign(new Error("Invalid payroll amount."), { statusCode: 400 });
+      const salaryTransactionId = "SAL-" + randomUUID();
+      const balanceUpdate = await bankAccounts().updateOne(
+        { _id: account._id, status: "active" },
+        { $inc: { balancePaise: amountPaise }, $set: { updatedAt: new Date() } },
+        { session }
+      );
+      if (!balanceUpdate.modifiedCount) throw new Error("Could not credit employee demo account.");
+      await bankTransactions().insertOne({
+        transferId: salaryTransactionId, accountId: account._id, userId: payroll.userId,
+        direction: "credit", type: "SALARY_CREDIT", amountPaise, reference,
+        note: "Demo salary credit for " + payroll.monthKey, status: "completed",
+        createdAt: new Date(), actorEmail: actor.email
+      }, { session });
+      const paid = await payrollRecords().updateOne(
+        { _id: payrollId, status: "pending" },
+        { $set: { status: "paid", paidAt: new Date(), paidBy: actor.email, payoutReference: reference, salaryTransactionId } },
+        { session }
+      );
+      if (!paid.modifiedCount) throw Object.assign(new Error("Payroll was already processed."), { statusCode: 409 });
+      resultPayload = { ok: true, creditedAmount: inr(amountPaise), accountNumber: account.accountNumber, mode: "DEMO" };
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    await audit(actor, "PAYROLL_MARKED_PAID", req.params.id + " / " + reference + " / credited demo salary account").catch(() => {});
+    return res.json(resultPayload);
   } catch (error) {
-    if (salaryTransactionId) await bankTransactions().deleteOne({ transferId: salaryTransactionId }).catch(() => {});
-    if (creditedAccount && claimedPayroll) await bankAccounts().updateOne({ _id: creditedAccount }, { $inc: { balancePaise: -Number(claimedPayroll.payablePaise || 0) } }).catch(() => {});
-    if (claimedPayroll) await payrollRecords().updateOne({ _id: claimedPayroll._id, status: "processing" }, { $set: { status: "pending" }, $unset: { processingBy: "", processingAt: "", payoutReference: "" } }).catch(() => {});
-    res.status(500).json({ error: "Could not credit employee demo salary. Refresh before retrying." });
+    return res.status(error.statusCode || 500).json({
+      error: error.statusCode ? error.message : "Could not credit employee demo salary. No partial payout was committed."
+    });
+  } finally {
+    await session.endSession();
   }
 });
 
