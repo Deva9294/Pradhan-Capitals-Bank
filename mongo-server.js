@@ -1019,23 +1019,49 @@ app.delete("/api/banking/beneficiaries/:id", permitCustomerAccount, async (req, 
 });
 
 async function matureDueFixedDeposits(userId) {
-  const due = await fixedDeposits().find({ userId, status: "active", maturityAt: { $lte: new Date() } }).limit(50).toArray();
+  const due = await fixedDeposits().find({
+    userId, status: "active", maturityAt: { $lte: new Date() }
+  }).limit(50).toArray();
   for (const fd of due) {
-    const claim = await fixedDeposits().updateOne({ _id: fd._id, status: "active" }, { $set: { status: "matured", maturedAt: new Date() } });
-    if (!claim.modifiedCount) continue;
-    const account = await bankAccounts().findOne({ userId, status: "active" });
-    if (!account) {
-      await fixedDeposits().updateOne({ _id: fd._id, status: "matured" }, { $set: { status: "maturity_pending" } });
-      continue;
+    const session = client.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const claim = await fixedDeposits().updateOne(
+          { _id: fd._id, userId, status: "active" },
+          { $set: { status: "maturing", maturityStartedAt: new Date() } },
+          { session }
+        );
+        if (!claim.modifiedCount) return;
+        const account = await bankAccounts().findOne(
+          { _id: fd.accountId, userId, status: "active" },
+          { session, projection: { _id: 1 } }
+        );
+        if (!account) throw Object.assign(new Error("Demo FD account unavailable."), { retryable: true });
+        const credit = await bankAccounts().updateOne(
+          { _id: account._id, userId, status: "active" },
+          { $inc: { balancePaise: fd.maturityAmountPaise }, $set: { updatedAt: new Date() } },
+          { session }
+        );
+        if (!credit.modifiedCount) throw new Error("Could not credit demo FD maturity.");
+        await bankTransactions().insertOne({
+          transferId: fd.reference, accountId: account._id, userId,
+          direction: "credit", type: "fd_maturity", amountPaise: fd.maturityAmountPaise,
+          counterparty: "DEMO FIXED DEPOSIT", reference: fd.reference,
+          note: "Principal and simulated interest credited at maturity",
+          status: "completed", createdAt: new Date()
+        }, { session });
+        await fixedDeposits().updateOne(
+          { _id: fd._id, userId, status: "maturing" },
+          { $set: { status: "matured", maturedAt: new Date() }, $unset: { maturityStartedAt: "" } },
+          { session }
+        );
+      }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    } catch (error) {
+      if (error.retryable) continue;
+      throw error;
+    } finally {
+      await session.endSession();
     }
-    await bankAccounts().updateOne({ _id: account._id }, { $inc: { balancePaise: fd.maturityAmountPaise }, $set: { updatedAt: new Date() } });
-    await bankTransactions().insertOne({
-      transferId: fd.reference, accountId: account._id, userId,
-      direction: "credit", type: "fd_maturity", amountPaise: fd.maturityAmountPaise,
-      counterparty: "DEMO FIXED DEPOSIT", reference: fd.reference,
-      note: "Principal and simulated interest credited at maturity",
-      status: "completed", createdAt: new Date()
-    });
   }
 }
 
@@ -1052,6 +1078,7 @@ app.get("/api/banking/fixed-deposits", permitCustomerAccount, async (req, res) =
 });
 
 app.post("/api/banking/fixed-deposits", permitCustomerAccount, async (req, res) => {
+  const session = client.startSession();
   try {
     const principalPaise = paise(req.body?.amount);
     const tenureMonths = Number(req.body?.tenureMonths);
@@ -1062,38 +1089,37 @@ app.post("/api/banking/fixed-deposits", permitCustomerAccount, async (req, res) 
     const account = await ensureDemoAccount(req.session.user);
     const rate = 6.5;
     const maturityAmountPaise = Math.round(principalPaise * Math.pow(1 + rate / 400, tenureMonths / 3));
-    const debit = await bankAccounts().updateOne(
-      { _id: account._id, status: "active", balancePaise: { $gte: principalPaise } },
-      { $inc: { balancePaise: -principalPaise }, $set: { updatedAt: new Date() } }
-    );
-    if (!debit.modifiedCount) return res.status(400).json({ error: "Insufficient demo balance." });
     const now = new Date();
     const maturityAt = new Date(now);
     maturityAt.setMonth(maturityAt.getMonth() + tenureMonths);
     const reference = "PCFD" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase();
-    try {
+    await session.withTransaction(async () => {
+      const debit = await bankAccounts().updateOne(
+        { _id: account._id, userId: req.session.user.id, status: "active", balancePaise: { $gte: principalPaise } },
+        { $inc: { balancePaise: -principalPaise }, $set: { updatedAt: now } },
+        { session }
+      );
+      if (!debit.modifiedCount) throw Object.assign(new Error("Insufficient demo balance."), { statusCode: 400 });
       await fixedDeposits().insertOne({
         userId: req.session.user.id, accountId: account._id, reference,
         principalPaise, rate, tenureMonths, maturityAmountPaise, maturityAt,
         status: "active", createdAt: now
-      });
+      }, { session });
       await bankTransactions().insertOne({
         transferId: reference, accountId: account._id, userId: req.session.user.id,
         direction: "debit", type: "fixed_deposit_opened", amountPaise: principalPaise,
         counterparty: "DEMO FIXED DEPOSIT", reference, note: "Principal placed in simulated fixed deposit",
         status: "completed", createdAt: now
-      });
-    } catch (error) {
-      await fixedDeposits().deleteOne({ reference });
-      await bankTransactions().deleteOne({ transferId: reference });
-      await bankAccounts().updateOne({ _id: account._id }, { $inc: { balancePaise: principalPaise } });
-      throw error;
-    }
+      }, { session });
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
     await audit(req.session.user, "DEMO_FD_OPENED", reference + " / ₹" + inr(principalPaise));
     res.status(201).json({ ok: true, reference, principal: inr(principalPaise), rate, maturityAmount: inr(maturityAmountPaise), maturityAt, mode: "DEMO" });
-  } catch (error) { res.status(500).json({ error: "Could not open demo fixed deposit." }); }
-});
-
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : "Could not open demo fixed deposit. No partial debit was committed." });
+  } finally {
+    await session.endSession();
+  }
+}
 
 app.get("/api/banking/recurring-deposits", permitCustomerAccount, async (req, res) => {
   try {
@@ -1133,66 +1159,74 @@ app.post("/api/banking/recurring-deposits", permitCustomerAccount, async (req, r
 app.post("/api/banking/recurring-deposits/:id/pay", permitCustomerAccount, async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid recurring deposit id." });
   const userId = req.session.user.id;
-  const rd = await recurringDeposits().findOne({ _id: new ObjectId(req.params.id), userId, status: "active" });
-  if (!rd) return res.status(404).json({ error: "Active demo recurring deposit not found." });
-  const installmentNumber = rd.paidInstallments + 1;
-  if (installmentNumber > rd.tenureMonths) return res.status(409).json({ error: "All installments are already paid." });
-  const finalInstallment = installmentNumber === rd.tenureMonths;
-  const reference = rd.reference + "-I" + String(installmentNumber).padStart(2, "0");
-  const claim = await recurringDeposits().updateOne(
-    { _id: rd._id, userId, status: "active", paidInstallments: rd.paidInstallments },
-    { $set: { status: finalInstallment ? "maturing" : "active", lastPaymentReference: reference, updatedAt: new Date() },
-      $inc: { paidInstallments: 1 }
-    }
-  );
-  if (!claim.modifiedCount) return res.status(409).json({ error: "This installment was already processed. Refresh the RD list." });
-  let debited = false;
-  let installmentLedger = false;
-  let maturityCredited = false;
-  let maturityLedger = false;
+  const session = client.startSession();
   try {
-    const account = await bankAccounts().updateOne(
-      { _id: rd.accountId, userId, status: "active", balancePaise: { $gte: rd.monthlyAmountPaise } },
-      { $inc: { balancePaise: -rd.monthlyAmountPaise }, $set: { updatedAt: new Date() } }
-    );
-    if (!account.modifiedCount) throw new Error("Insufficient demo balance or account unavailable.");
-    debited = true;
-    await bankTransactions().insertOne({
-      transferId: reference, accountId: rd.accountId, userId, direction: "debit",
-      type: "demo_rd_installment", amountPaise: rd.monthlyAmountPaise,
-      counterparty: "DEMO RECURRING DEPOSIT", reference,
-      note: "Manually paid simulated recurring deposit installment " + installmentNumber,
-      status: "completed", createdAt: new Date()
-    });
-    installmentLedger = true;
-    if (finalInstallment) {
-      const credited = await bankAccounts().updateOne({ _id: rd.accountId, userId, status: "active" },
-        { $inc: { balancePaise: rd.maturityAmountPaise }, $set: { updatedAt: new Date() } });
-      if (!credited.modifiedCount) throw new Error("Could not credit demo RD maturity.");
-      maturityCredited = true;
+    let response = null;
+    await session.withTransaction(async () => {
+      const rd = await recurringDeposits().findOne(
+        { _id: new ObjectId(req.params.id), userId, status: "active" }, { session }
+      );
+      if (!rd) throw Object.assign(new Error("Active demo RD not found or already matured."), { statusCode: 404 });
+      const installmentNumber = rd.paidInstallments + 1;
+      if (installmentNumber > rd.tenureMonths) throw Object.assign(new Error("All installments are already paid."), { statusCode: 409 });
+      const finalInstallment = installmentNumber === rd.tenureMonths;
+      const reference = rd.reference + "-I" + String(installmentNumber).padStart(2, "0");
+      const claim = await recurringDeposits().updateOne(
+        { _id: rd._id, userId, status: "active", paidInstallments: rd.paidInstallments },
+        { $inc: { paidInstallments: 1 }, $set: { status: finalInstallment ? "maturing" : "active", lastPaymentReference: reference, updatedAt: new Date() } },
+        { session }
+      );
+      if (!claim.modifiedCount) throw Object.assign(new Error("This installment was already processed."), { statusCode: 409 });
+      const debit = await bankAccounts().updateOne(
+        { _id: rd.accountId, userId, status: "active", balancePaise: { $gte: rd.monthlyAmountPaise } },
+        { $inc: { balancePaise: -rd.monthlyAmountPaise }, $set: { updatedAt: new Date() } },
+        { session }
+      );
+      if (!debit.modifiedCount) throw Object.assign(new Error("Insufficient demo balance or account unavailable."), { statusCode: 400 });
       await bankTransactions().insertOne({
-        transferId: rd.reference + "-MATURITY", accountId: rd.accountId, userId, direction: "credit",
-        type: "demo_rd_maturity", amountPaise: rd.maturityAmountPaise,
-        counterparty: "DEMO RECURRING DEPOSIT", reference: rd.reference,
-        note: "Simulated recurring deposit maturity including illustrative interest",
+        transferId: reference, accountId: rd.accountId, userId, direction: "debit",
+        type: "demo_rd_installment", amountPaise: rd.monthlyAmountPaise,
+        counterparty: "DEMO RECURRING DEPOSIT", reference,
+        note: "Manually paid simulated recurring deposit installment " + installmentNumber,
         status: "completed", createdAt: new Date()
-      });
-      maturityLedger = true;
-      await recurringDeposits().updateOne({ _id: rd._id, status: "maturing" }, { $set: { status: "matured", maturedAt: new Date(), nextDueAt: null } });
-    } else {
-      await recurringDeposits().updateOne({ _id: rd._id, status: "active" }, { $set: { nextDueAt: addMonths(rd.nextDueAt || new Date(), 1) } });
-    }
-    await audit(req.session.user, "DEMO_RD_INSTALLMENT_PAID", reference);
-    res.json({ ok: true, reference, installmentNumber, paidAmount: inr(rd.monthlyAmountPaise),
-      paidInstallments: installmentNumber, maturityAmount: finalInstallment ? inr(rd.maturityAmountPaise) : null,
-      status: finalInstallment ? "matured" : "active", mode: "DEMO" });
+      }, { session });
+      if (finalInstallment) {
+        const credit = await bankAccounts().updateOne(
+          { _id: rd.accountId, userId, status: "active" },
+          { $inc: { balancePaise: rd.maturityAmountPaise }, $set: { updatedAt: new Date() } },
+          { session }
+        );
+        if (!credit.modifiedCount) throw new Error("Could not credit demo RD maturity.");
+        await bankTransactions().insertOne({
+          transferId: rd.reference + "-MATURITY", accountId: rd.accountId, userId, direction: "credit",
+          type: "demo_rd_maturity", amountPaise: rd.maturityAmountPaise,
+          counterparty: "DEMO RECURRING DEPOSIT", reference: rd.reference,
+          note: "Simulated recurring deposit maturity including illustrative interest",
+          status: "completed", createdAt: new Date()
+        }, { session });
+        await recurringDeposits().updateOne(
+          { _id: rd._id, status: "maturing", paidInstallments: installmentNumber },
+          { $set: { status: "matured", maturedAt: new Date(), nextDueAt: null }, $unset: { maturityStartedAt: "" } },
+          { session }
+        );
+      } else {
+        await recurringDeposits().updateOne(
+          { _id: rd._id, status: "active", paidInstallments: installmentNumber },
+          { $set: { nextDueAt: addMonths(rd.nextDueAt || new Date(), 1) } }, { session }
+        );
+      }
+      response = { ok: true, reference, installmentNumber, paidAmount: inr(rd.monthlyAmountPaise),
+        paidInstallments: installmentNumber, maturityAmount: finalInstallment ? inr(rd.maturityAmountPaise) : null,
+        status: finalInstallment ? "matured" : "active", mode: "DEMO" };
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    await audit(req.session.user, "DEMO_RD_INSTALLMENT_PAID", response.reference).catch(() => {});
+    return res.json(response);
   } catch (error) {
-    if (maturityLedger) await bankTransactions().deleteOne({ transferId: rd.reference + "-MATURITY" });
-    if (maturityCredited) await bankAccounts().updateOne({ _id: rd.accountId }, { $inc: { balancePaise: -rd.maturityAmountPaise } });
-    if (installmentLedger) await bankTransactions().deleteOne({ transferId: reference });
-    if (debited) await bankAccounts().updateOne({ _id: rd.accountId }, { $inc: { balancePaise: rd.monthlyAmountPaise } });
-    await recurringDeposits().updateOne({ _id: rd._id }, { $set: { status: "active", paidInstallments: rd.paidInstallments, nextDueAt: rd.nextDueAt, lastPaymentReference: null }, $unset: { maturedAt: "" } });
-    return res.status(400).json({ error: error.message || "Could not process demo RD installment." });
+    return res.status(error.statusCode || 500).json({
+      error: error.statusCode ? error.message : "Could not process demo RD installment. No partial debit or maturity credit was committed."
+    });
+  } finally {
+    await session.endSession();
   }
 });
 
