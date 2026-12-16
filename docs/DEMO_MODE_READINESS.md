@@ -11,7 +11,7 @@ The application is suitable for product demonstrations and workflow testing only
 1. A customer registers from the customer portal. Registration creates a customer login and a pending account-opening application; it does not create an active account.
 2. Branch Staff opens the account-opening queue and records a review note.
 3. The Branch Manager for that branch, or Headquarters, approves or rejects the reviewed application.
-4. Approval creates a fictional `PCBD` account and enables the customer's demo banking pages. The displayed IFSC is fictional.
+4. Approval creates a fictional 12-digit numeric-only demo account and enables the customer's demo banking pages. The displayed IFSC is fictional.
 5. The customer can inspect the demo balance and passbook, save another demo customer's beneficiary account, and make an internal demo transfer.
 6. Customer can open simulated FD/RD products. Rates, maturity values, balances and receipts are illustrative only.
 7. Customer submits a demo loan application. Branch Manager or Headquarters reviews it. Approval credits a simulated loan amount to the demo ledger and creates an illustrative EMI schedule. The customer can submit simulated EMI repayments.
