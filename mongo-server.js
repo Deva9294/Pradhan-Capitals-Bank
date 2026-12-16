@@ -1338,132 +1338,125 @@ app.get("/api/banking/loans", signed, async (req, res) => {
 });
 
 app.patch("/api/banking/loans/:id/decision", permit("headquarters", "branch", "manager"), async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid loan application id." });
+  const decision = req.body?.decision;
+  const decisionNote = cleanText(req.body?.note, 160);
+  if (!["approve", "reject"].includes(decision)) return res.status(400).json({ error: "Choose approve or reject." });
+  const actor = req.session.user;
+  const filter = { _id: new ObjectId(req.params.id), status: "pending" };
+  if (actor.role !== "headquarters") filter.branchName = actor.branchName || "";
+  const session = client.startSession();
   try {
-    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid loan application id." });
-    const decision = req.body?.decision;
-    const decisionNote = cleanText(req.body?.note, 160);
-    if (!["approve", "reject"].includes(decision)) return res.status(400).json({ error: "Choose approve or reject." });
-    const actor = req.session.user;
-    const filter = { _id: new ObjectId(req.params.id), status: "pending" };
-    if (actor.role !== "headquarters") filter.branchName = actor.branchName || "";
-    const application = await loanApplications().findOne(filter);
-    if (!application) return res.status(404).json({ error: "Pending demo loan not found in your branch." });
-    if (decision === "reject") {
-      const changed = await loanApplications().updateOne(filter, { $set: { status: "rejected", decisionAt: new Date(), decisionBy: actor.email, decisionNote } });
-      if (!changed.modifiedCount) return res.status(409).json({ error: "Application has already been processed." });
-      await audit(actor, "DEMO_LOAN_REJECTED", application.reference);
-      return res.json({ ok: true, reference: application.reference, status: "rejected" });
-    }
-    const claimed = await loanApplications().updateOne(filter, { $set: { status: "processing", decisionBy: actor.email, decisionNote } });
-    if (!claimed.modifiedCount) return res.status(409).json({ error: "Application has already been processed." });
-    let creditApplied = false;
-    try {
+    let response;
+    await session.withTransaction(async () => {
+      const application = await loanApplications().findOne(filter, { session });
+      if (!application) throw Object.assign(new Error("Pending demo loan not found in your branch or already processed."), { statusCode: 409 });
+      if (decision === "reject") {
+        const rejected = await loanApplications().updateOne(filter, { $set: {
+          status: "rejected", decisionAt: new Date(), decisionBy: actor.email, decisionNote, updatedAt: new Date()
+        } }, { session });
+        if (!rejected.modifiedCount) throw Object.assign(new Error("Application has already been processed."), { statusCode: 409 });
+        response = { ok: true, reference: application.reference, status: "rejected", mode: "DEMO" };
+        return;
+      }
       const rate = 12;
       const emiPaise = calculateDemoEmi(application.amountPaise, application.tenureMonths, rate);
       const totalPayablePaise = emiPaise * application.tenureMonths;
       const firstDueAt = addMonths(new Date(), 1);
-      const credit = await bankAccounts().updateOne({ _id: application.accountId, status: "active" }, { $inc: { balancePaise: application.amountPaise }, $set: { updatedAt: new Date() } });
+      const credit = await bankAccounts().updateOne(
+        { _id: application.accountId, userId: application.userId, status: "active" },
+        { $inc: { balancePaise: application.amountPaise }, $set: { updatedAt: new Date() } },
+        { session }
+      );
       if (!credit.modifiedCount) throw new Error("Customer demo account is unavailable.");
-      creditApplied = true;
       await bankTransactions().insertOne({
         transferId: application.reference, accountId: application.accountId, userId: application.userId,
         direction: "credit", type: "demo_loan_disbursement", amountPaise: application.amountPaise,
         counterparty: "DEMO LOAN DESK", reference: application.reference,
         note: "Simulated loan disbursement; not a real credit facility",
         status: "completed", createdAt: new Date(), actorEmail: actor.email
-      });
-      await loanApplications().updateOne({ _id: application._id, status: "processing" }, { $set: {
-        status: "approved", decisionAt: new Date(), interestRate: rate,
-        emiPaise, totalPayablePaise, outstandingPaise: totalPayablePaise,
-        paidInstallments: 0, nextDueAt: firstDueAt
-      } });
-    } catch (error) {
-      await bankTransactions().deleteOne({ transferId: application.reference });
-      if (creditApplied) await bankAccounts().updateOne({ _id: application.accountId }, { $inc: { balancePaise: -application.amountPaise } });
-      await loanApplications().updateOne({ _id: application._id, status: "processing" }, { $set: { status: "pending", decisionBy: null } });
-      throw error;
-    }
-    await audit(actor, "DEMO_LOAN_APPROVED", application.reference);
-    res.json({ ok: true, reference: application.reference, status: "approved", mode: "DEMO" });
-  } catch (error) { res.status(500).json({ error: "Could not process demo loan decision." }); }
-});
-
-
-app.post("/api/banking/loans/:id/repay", permitCustomerAccount, async (req, res) => {
-  let claimedLoan = null;
-  let debitedAccount = null;
-  let ledgerInserted = false;
-  let installmentReference = null;
-  try {
-    if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid demo loan id." });
-    const loanId = new ObjectId(req.params.id);
-    const loan = await loanApplications().findOne({
-      _id: loanId, userId: req.session.user.id, status: "approved"
-    });
-    if (!loan) return res.status(404).json({ error: "No repayable demo loan found." });
-    const paid = Number(loan.paidInstallments || 0);
-    if (paid >= loan.tenureMonths || !(loan.emiPaise > 0) || !(loan.outstandingPaise > 0)) {
-      return res.status(409).json({ error: "All demo loan installments are already paid." });
-    }
-    const emiPaise = Math.min(loan.emiPaise, loan.outstandingPaise);
-    const claim = await loanApplications().updateOne(
-      { _id: loanId, userId: req.session.user.id, status: "approved", paidInstallments: paid, outstandingPaise: loan.outstandingPaise },
-      { $set: { status: "repayment_processing", repaymentStartedAt: new Date() } }
-    );
-    if (!claim.modifiedCount) return res.status(409).json({ error: "A repayment is already processing. Refresh and try again." });
-    claimedLoan = loan;
-    const debit = await bankAccounts().updateOne(
-      { _id: loan.accountId, userId: req.session.user.id, status: "active", balancePaise: { $gte: emiPaise } },
-      { $inc: { balancePaise: -emiPaise }, $set: { updatedAt: new Date() } }
-    );
-    if (!debit.modifiedCount) {
-      await loanApplications().updateOne({ _id: loanId, status: "repayment_processing" }, { $set: { status: "approved" }, $unset: { repaymentStartedAt: "" } });
-      claimedLoan = null;
-      return res.status(400).json({ error: "Insufficient demo balance to pay this installment." });
-    }
-    debitedAccount = loan.accountId;
-    const installmentNumber = paid + 1;
-    installmentReference = loan.reference + "-EMI-" + String(installmentNumber).padStart(3, "0");
-    await bankTransactions().insertOne({
-      transferId: installmentReference, accountId: loan.accountId, userId: loan.userId,
-      direction: "debit", type: "demo_loan_emi", amountPaise: emiPaise,
-      counterparty: "DEMO LOAN REPAYMENT", reference: loan.reference,
-      note: "Simulated EMI installment " + installmentNumber + " of " + loan.tenureMonths,
-      status: "completed", createdAt: new Date(), actorEmail: req.session.user.email
-    });
-    ledgerInserted = true;
-    const nextPaid = installmentNumber;
-    const nextOutstanding = Math.max(0, loan.outstandingPaise - emiPaise);
-    const nextStatus = nextPaid >= loan.tenureMonths || nextOutstanding === 0 ? "paid" : "approved";
-    const nextDueAt = nextStatus === "paid" ? null : addMonths(loan.nextDueAt || new Date(), 1);
-    const updated = await loanApplications().updateOne(
-      { _id: loanId, status: "repayment_processing", paidInstallments: paid },
-      { $set: {
-        status: nextStatus, paidInstallments: nextPaid, outstandingPaise: nextOutstanding,
-        nextDueAt, lastPaidAt: new Date(), updatedAt: new Date()
-      }, $unset: { repaymentStartedAt: "" } }
-    );
-    if (!updated.modifiedCount) throw new Error("Could not complete installment update.");
-    claimedLoan = null;
-    await audit(req.session.user, "DEMO_LOAN_EMI_PAID", installmentReference + " / ₹" + inr(emiPaise)).catch(() => {});
-    return res.json({
-      ok: true, mode: "DEMO", reference: loan.reference, installmentReference,
-      installmentNumber: nextPaid, paidAmount: inr(emiPaise),
-      outstanding: inr(nextOutstanding), status: nextStatus, nextDueAt
-    });
+      }, { session });
+      const approved = await loanApplications().updateOne(filter, { $set: {
+        status: "approved", decisionAt: new Date(), decisionBy: actor.email, decisionNote,
+        interestRate: rate, emiPaise, totalPayablePaise, outstandingPaise: totalPayablePaise,
+        paidInstallments: 0, nextDueAt: firstDueAt, updatedAt: new Date()
+      } }, { session });
+      if (!approved.modifiedCount) throw Object.assign(new Error("Application has already been processed."), { statusCode: 409 });
+      response = { ok: true, reference: application.reference, status: "approved", mode: "DEMO" };
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    await audit(actor, decision === "approve" ? "DEMO_LOAN_APPROVED" : "DEMO_LOAN_REJECTED", response.reference).catch(() => {});
+    return res.json(response);
   } catch (error) {
-    if (claimedLoan) {
-      if (ledgerInserted && installmentReference) await bankTransactions().deleteOne({ transferId: installmentReference }).catch(() => {});
-      if (debitedAccount) await bankAccounts().updateOne({ _id: debitedAccount }, { $inc: { balancePaise: claimedLoan.emiPaise }, $set: { updatedAt: new Date() } }).catch(() => {});
-      await loanApplications().updateOne(
-        { _id: claimedLoan._id, status: "repayment_processing" },
-        { $set: { status: "approved" }, $unset: { repaymentStartedAt: "" } }
-      ).catch(() => {});
-    }
-    return res.status(500).json({ error: "Could not complete demo loan repayment. Refresh before retrying." });
+    return res.status(error.statusCode || 500).json({
+      error: error.statusCode ? error.message : "Could not process demo loan decision. No partial credit was committed."
+    });
+  } finally {
+    await session.endSession();
   }
 });
 
+app.post("/api/banking/loans/:id/repay", permitCustomerAccount, async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid demo loan id." });
+  const loanId = new ObjectId(req.params.id);
+  const userId = req.session.user.id;
+  const session = client.startSession();
+  try {
+    let response;
+    await session.withTransaction(async () => {
+      const loan = await loanApplications().findOne({ _id: loanId, userId, status: "approved" }, { session });
+      if (!loan) throw Object.assign(new Error("No repayable demo loan found or repayment already processed."), { statusCode: 409 });
+      const paid = Number(loan.paidInstallments || 0);
+      if (paid >= loan.tenureMonths || !(loan.emiPaise > 0) || !(loan.outstandingPaise > 0)) {
+        throw Object.assign(new Error("All demo loan installments are already paid."), { statusCode: 409 });
+      }
+      const emiPaise = Math.min(loan.emiPaise, loan.outstandingPaise);
+      const installmentNumber = paid + 1;
+      const installmentReference = loan.reference + "-EMI-" + String(installmentNumber).padStart(3, "0");
+      const claim = await loanApplications().updateOne(
+        { _id: loanId, userId, status: "approved", paidInstallments: paid, outstandingPaise: loan.outstandingPaise },
+        { $set: { status: "repayment_processing", repaymentStartedAt: new Date() } },
+        { session }
+      );
+      if (!claim.modifiedCount) throw Object.assign(new Error("This EMI was already processed. Refresh and try again."), { statusCode: 409 });
+      const debit = await bankAccounts().updateOne(
+        { _id: loan.accountId, userId, status: "active", balancePaise: { $gte: emiPaise } },
+        { $inc: { balancePaise: -emiPaise }, $set: { updatedAt: new Date() } },
+        { session }
+      );
+      if (!debit.modifiedCount) throw Object.assign(new Error("Insufficient demo balance to pay this installment."), { statusCode: 400 });
+      await bankTransactions().insertOne({
+        transferId: installmentReference, accountId: loan.accountId, userId,
+        direction: "debit", type: "demo_loan_emi", amountPaise: emiPaise,
+        counterparty: "DEMO LOAN REPAYMENT", reference: loan.reference,
+        note: "Simulated EMI installment " + installmentNumber + " of " + loan.tenureMonths,
+        status: "completed", createdAt: new Date(), actorEmail: req.session.user.email
+      }, { session });
+      const nextPaid = installmentNumber;
+      const nextOutstanding = Math.max(0, loan.outstandingPaise - emiPaise);
+      const nextStatus = nextPaid >= loan.tenureMonths || nextOutstanding === 0 ? "paid" : "approved";
+      const nextDueAt = nextStatus === "paid" ? null : addMonths(loan.nextDueAt || new Date(), 1);
+      const updated = await loanApplications().updateOne(
+        { _id: loanId, userId, status: "repayment_processing", paidInstallments: paid },
+        { $set: { status: nextStatus, paidInstallments: nextPaid, outstandingPaise: nextOutstanding,
+          nextDueAt, lastPaidAt: new Date(), updatedAt: new Date() },
+          $unset: { repaymentStartedAt: "" } },
+        { session }
+      );
+      if (!updated.modifiedCount) throw new Error("Could not complete demo EMI state update.");
+      response = { ok: true, mode: "DEMO", reference: loan.reference, installmentReference,
+        installmentNumber: nextPaid, paidAmount: inr(emiPaise), outstanding: inr(nextOutstanding),
+        status: nextStatus, nextDueAt };
+    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
+    await audit(req.session.user, "DEMO_LOAN_EMI_PAID", response.installmentReference).catch(() => {});
+    return res.json(response);
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      error: error.statusCode ? error.message : "Could not complete demo loan repayment. No partial debit was committed."
+    });
+  } finally {
+    await session.endSession();
+  }
+});
 
 function indiaDateKey(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
