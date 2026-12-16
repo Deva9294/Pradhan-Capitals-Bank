@@ -17,7 +17,7 @@ A MongoDB-backed, multi-role banking experience demonstration. This project is *
 ## Demo banking features
 
 - Account opening with staff review and manager/HQ decision.
-- Fictional account number (prefix `PCBD`), demo balance and passbook.
+- Fictional 12-digit numeric-only account number, demo IFSC-like routing code, demo balance and passbook.
 - Internal demo transfers and saved beneficiaries.
 - Simulated branch cash deposit/withdrawal requests with maker-checker approval.
 - Simulated fixed and recurring deposits.
