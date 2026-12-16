@@ -78,3 +78,5 @@ The current demo uses application-level compensating writes for some multi-docum
 - A HQ-only `GET /api/banking/reconciliation` report compares each account balance with its recorded opening balance plus ledger credits less ledger debits. Accounts created before opening-balance tracking was introduced are explicitly marked `opening_balance_missing`; do not treat them as reconciled.
 - MongoDB transactions require a replica set or sharded cluster (for example, MongoDB Atlas). A standalone MongoDB deployment will reject the transfer transaction; no fallback to non-atomic balance updates is performed.
 - Cash, FD/RD, loan disbursement and EMI workflows still need conversion to the same transactional/idempotent pattern and require separate integration tests. This update does not make the platform production-ready or suitable for real funds.
+
+- Manager/HQ cash-operation approval now uses a MongoDB transaction for pending-state claim, balance change and ledger entry; repeated approvals cannot apply a second balance delta. The E2E suite verifies this duplicate-approval rejection.
