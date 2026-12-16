@@ -48,7 +48,7 @@ login headquarters "$BOOTSTRAP_ADMIN_EMAIL" "$BOOTSTRAP_ADMIN_PASSWORD" "$HQ_COO
 create_user() {
   local cookie="$1" name="$2" email="$3" role="$4" branch="$5" password="$6" expected="$7" label="$8"
   local payload
-  payload="$(jq -nc --arg name "$name" --arg email "$email" --arg role "$role" --arg branchName "$branch" --arg password "$password" '{name:$name,email:$email,role:$role,branchName:$branchName,password:$password}')"
+  payload="$(jq -nc --arg name "$name" --arg email "$email" --arg role "$role" --arg branchName "$branch" --arg password "$password" '{name:$name,email:$email,role:$role,branchName:$branchName,password:$password,photoData:"data:image/jpeg;base64,AA=="}')"
   request POST "$cookie" "/api/portal/users" "$payload"
   expect "$expected" "$HTTP_CODE" "$label"
 }
@@ -84,7 +84,8 @@ request GET "$MANAGER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
 expect 200 "$HTTP_CODE" "Branch manager opens walk-in customer passbook"
 jq -e '.account.accountType == "CURRENT_DEMO" and .account.balance == 0 and .customer.name == "CI Walk-in Customer"' "$TMP_DIR/body.json" >/dev/null
 request GET "$CASHIER_COOKIE" "/api/branch/passbook/$WALKIN_ACCOUNT"
-expect 403 "$HTTP_CODE" "Cashier cannot access branch passbook desk"
+expect 200 "$HTTP_CODE" "Cashier can view branch customer passbook"
+jq -e '.customer.name == "CI Walk-in Customer" and (.account.accountNumber | test("^[0-9]{12}$"))' "$TMP_DIR/body.json" >/dev/null
 request POST "" "/api/auth/register" '{"name":"CI Customer","email":"customer.ci@example.com","password":"ci-customer-password-123","branchName":"Bhopal Test","mobile":"9000000001","dateOfBirth":"1995-01-01","accountType":"SAVINGS_DEMO","occupation":"Test User","nomineeName":"CI Nominee","address":"Fictional Test Address","demoConsent":true}'
 expect 201 "$HTTP_CODE" "Customer registration submits pending account application"
 jq -e '.application.status == "submitted" and (.application.reference | startswith("OPEN-"))' "$TMP_DIR/body.json" >/dev/null
@@ -99,7 +100,7 @@ request PATCH "$STAFF_COOKIE" "/api/account-opening/$OPENING_ID/review" '{"note"
 expect 200 "$HTTP_CODE" "Staff reviews customer account application"
 request PATCH "$MANAGER_COOKIE" "/api/account-opening/$OPENING_ID/decision" '{"decision":"approve","note":"CI sample approval"}'
 expect 200 "$HTTP_CODE" "Manager approves and creates demo account"
-jq -e '.status == "approved" and (.accountNumber | startswith("PCBD"))' "$TMP_DIR/body.json" >/dev/null
+jq -e '.status == "approved" and (.accountNumber | test("^[0-9]{12}$"))' "$TMP_DIR/body.json" >/dev/null
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"
 expect 200 "$HTTP_CODE" "Approved customer reads simulated banking account"
 jq -e '.account.mode == "DEMO" and .account.balance == 25000' "$TMP_DIR/body.json" >/dev/null
@@ -210,6 +211,8 @@ CASH_ID="$(jq -r --arg ref "$CASH_REF" '.operations[] | select(.reference == $re
 test -n "$CASH_ID"
 request PATCH "$CASHIER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
 expect 403 "$HTTP_CODE" "Cashier cannot approve own cash entry"
+request PATCH "$BRANCH_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
+expect 403 "$HTTP_CODE" "Branch operator cannot approve cash entry"
 request PATCH "$MANAGER_COOKIE" "/api/banking/cash-operations/$CASH_ID/approve" '{}'
 expect 200 "$HTTP_CODE" "Manager approves branch cash deposit"
 request GET "$CUSTOMER_COOKIE" "/api/banking/account"

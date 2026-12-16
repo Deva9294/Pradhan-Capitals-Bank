@@ -15,6 +15,8 @@
     <div class="field"><label for="walkinMobile">Mobile (sample only)</label><input id="walkinMobile" inputmode="numeric" pattern="[0-9]{10}" maxlength="10"></div>
     <div class="field"><label for="walkinAccountType">Account type</label><select id="walkinAccountType"><option value="SAVINGS_DEMO">Savings</option><option value="CURRENT_DEMO">Current</option><option value="SALARY_DEMO">Salary</option><option value="BASIC_DEMO">Basic Savings</option></select></div>
     <div class="field full"><label for="walkinAddress">Address (fictional/demo)</label><input id="walkinAddress" maxlength="300"></div>
+    <div class="field"><label for="walkinPhoto">Customer sample photo (optional)</label><input id="walkinPhoto" type="file" accept="image/jpeg,image/png,image/webp"></div>
+    <div class="field"><label for="walkinSignature">Customer sample signature (optional)</label><input id="walkinSignature" type="file" accept="image/jpeg,image/png,image/webp"></div>
     <div class="full"><button class="btn">Create walk-in application</button><p id="manualAccountOpeningMessage" class="muted" role="status"></p></div>
   </form>
 </section>
@@ -22,7 +24,7 @@
   <h2>Branch Passbook & Statement Desk</h2>
   <p class="muted">Find an approved demo account by account number, review its ledger and print a passbook-style statement.</p>
   <form id="branchPassbookForm" class="formgrid">
-    <div class="field"><label for="branchPassbookAccount">Demo account number</label><input id="branchPassbookAccount" required maxlength="24" placeholder="PCBD..."></div>
+    <div class="field"><label for="branchPassbookAccount">Demo account number</label><input id="branchPassbookAccount" required maxlength="12" minlength="12" pattern="[0-9]{12}" inputmode="numeric" placeholder="12-digit demo account number"></div>
     <div class="field"><button class="btn">Search passbook</button></div>
   </form>
   <p id="branchPassbookMessage" class="muted" role="status"></p>

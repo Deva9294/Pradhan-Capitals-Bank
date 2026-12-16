@@ -182,15 +182,20 @@ async function loadBranchPassbook() {
   const accountNumber = $("#branchPassbookAccount").value.trim().toUpperCase();
   const data = await api("/api/branch/passbook/" + encodeURIComponent(accountNumber));
   const account = data.account, customer = data.customer;
+  const photo = customer.photoData ? '<img src="' + escapeHtml(customer.photoData) + '" alt="Customer sample photo" style="width:92px;height:108px;object-fit:cover;border-radius:8px;border:1px solid #ddd">' : '<span class="muted">Photo not provided</span>';
+  const signature = customer.signatureData ? '<img src="' + escapeHtml(customer.signatureData) + '" alt="Customer sample signature" style="max-width:220px;max-height:72px;object-fit:contain;border:1px solid #ddd;padding:6px;border-radius:6px">' : '<span class="muted">Signature not provided</span>';
+  const cardInfo = data.debitCard ? escapeHtml(data.debitCard.cardType) + ' · •••• ' + escapeHtml(data.debitCard.last4) + ' · ' + escapeHtml(data.debitCard.status) : 'Not issued';
+  const chequeInfo = (data.chequeBooks || []).map(item => escapeHtml(item.reference) + ' · ' + item.leaves + ' leaves · ' + escapeHtml(item.status)).join('<br>') || 'No cheque book requests';
   const rows = (data.transactions || []).map(item =>
     "<tr><td>" + escapeHtml(formatDate(item.date)) + "</td><td>" + escapeHtml(item.reference || "") +
     "</td><td>" + escapeHtml(item.narration || "") + "</td><td>" + escapeHtml(item.direction) +
     "</td><td>" + money(item.amount) + "</td><td>" + escapeHtml(item.status) + "</td></tr>"
   ).join("") || '<tr><td colspan="6">No entries yet.</td></tr>';
   $("#branchPassbookResult").innerHTML =
-    '<div class="row"><div><h3>' + escapeHtml(customer.name) + '</h3><p class="muted">' +
+    '<div class="row"><div><h3>' + escapeHtml(customer.name) + '</h3><p class="muted">Customer ID: ' + escapeHtml(customer.customerId) + '<br>' +
     escapeHtml(account.accountNumber) + ' · ' + escapeHtml(account.accountType) + ' · ' +
-    escapeHtml(account.branchName) + '</p></div><button class="btn outline" id="printBranchPassbook" type="button">Print Passbook / Save PDF</button></div>' +
+    escapeHtml(account.branchName) + '<br>Demo IFSC: ' + escapeHtml(account.ifscDemo) + '</p></div><button class="btn outline" id="printBranchPassbook" type="button">Print Passbook / Save PDF</button></div>' +
+    '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:14px 0"><div><b>Customer photo</b><br>' + photo + '</div><div><b>Sample signature</b><br>' + signature + '</div><div><b>Contact</b><br>' + escapeHtml(customer.email) + '<br>' + escapeHtml(customer.mobile) + '<br>' + escapeHtml(customer.address) + '</div><div><b>Virtual demo debit card</b><br>' + cardInfo + '<br><b>Cheque book</b><br>' + chequeInfo + '</div></div>' +
     '<p><b>Demo balance:</b> ' + money(account.balance) + ' · <b>Status:</b> ' + escapeHtml(account.status) +
     '</p><div class="tablewrap"><table><thead><tr><th>Date</th><th>Reference</th><th>Narration</th><th>Type</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   $("#branchPassbookResult").classList.remove("hidden");
@@ -207,7 +212,9 @@ $("#manualAccountOpeningForm")?.addEventListener("submit", async event => {
   try {
     const result = await api("/api/account-opening/manual", { method: "POST", body: JSON.stringify({
       name: $("#walkinName").value, email: $("#walkinEmail").value, mobile: $("#walkinMobile").value,
-      accountType: $("#walkinAccountType").value, address: $("#walkinAddress").value
+      accountType: $("#walkinAccountType").value, address: $("#walkinAddress").value,
+      photoData: $("#walkinPhoto").files[0] ? await employeePhotoData($("#walkinPhoto").files[0]) : "",
+      signatureData: $("#walkinSignature").files[0] ? await employeePhotoData($("#walkinSignature").files[0]) : ""
     })});
     showMessage("#manualAccountOpeningMessage", "Application " + result.reference + " created. Awaiting manager/HQ approval.");
     event.target.reset();
@@ -334,7 +341,7 @@ async function loadLoans() {
 async function loadCashOperations() {
   const data = await api("/api/banking/cash-operations");
   const role = window.currentPortalRole;
-  const canApprove = ["headquarters", "branch", "manager"].includes(role);
+  const canApprove = ["headquarters", "manager"].includes(role);
   $("#cashOperationRows").innerHTML = (data.operations || []).map(item => {
     const action = item.status === "pending" && canApprove
       ? '<button class="btn outline cash-approve-btn" type="button" data-id="' + escapeHtml(item.id) + '">Approve</button>'
@@ -481,7 +488,7 @@ async function loadPortal() {
     }
     if (["headquarters", "manager", "branch", "staff"].includes(role)) await loadAccountOpening();
     if (role === "staff") $("#manualAccountOpeningCard").classList.remove("hidden");
-    if (["staff", "manager", "branch", "headquarters"].includes(role)) $("#branchPassbookCard").classList.remove("hidden");
+    if (["staff", "manager", "branch", "headquarters", "cashier"].includes(role)) $("#branchPassbookCard").classList.remove("hidden");
     if (["headquarters", "branch", "manager"].includes(role)) {
       $("#loanOperationsCard").classList.remove("hidden");
       $("#chequeBookQueue").classList.remove("hidden");

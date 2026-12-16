@@ -1,0 +1,56 @@
+name: Bank Demo CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  validate-and-smoke:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Run syntax checks
+        run: npm test
+      - name: Start demo server and run MongoDB workflow smoke test
+        env:
+          NODE_ENV: test
+          PORT: 3000
+          MONGODB_URI: mongodb://127.0.0.1:27017
+          MONGODB_DB: pradhan_capitals_ci
+          SESSION_SECRET: ci-only-session-secret-with-more-than-32-characters
+          BOOTSTRAP_SITE_ADMIN_EMAIL: site-admin@example.com
+          BOOTSTRAP_SITE_ADMIN_PASSWORD: ci-site-admin-password-123456
+          BOOTSTRAP_ADMIN_EMAIL: hq@example.com
+          BOOTSTRAP_ADMIN_PASSWORD: ci-hq-password-123456789
+        run: |
+          npm start > /tmp/pradhan-capitals-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/tmp/pradhan-health.json; then
+              break
+            fi
+            sleep 2
+          done
+          cat /tmp/pradhan-health.json
+          grep -q '"status":"ok"' /tmp/pradhan-health.json
+          BASE_URL=http://127.0.0.1:3000 bash scripts/e2e-smoke.sh
