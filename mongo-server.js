@@ -740,7 +740,7 @@ app.patch("/api/account-opening/:id/decision", permit("headquarters", "manager")
       const customerId = customer.customerId || ("PCB-CIF-" + randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase());
       await users().updateOne({ _id: new ObjectId(application.userId) }, { $set: { accountOpeningStatus: "approved", branchName: application.branchName, customerId } });
       const account = await ensureDemoAccount({ id: application.userId, name: customer.name, email: customer.email, role: "customer", branchName: application.branchName });
-      if (application.manualEntry) await bankAccounts().updateOne({ _id: account._id }, { $set: { accountType: application.accountType || "SAVINGS_DEMO", balancePaise: 0, branchName: application.branchName, openedBy: req.session.user.email, openingChannel: "BRANCH_WALK_IN" } });
+      if (application.manualEntry) await bankAccounts().updateOne({ _id: account._id }, { $set: { accountType: application.accountType || "SAVINGS_DEMO", balancePaise: 0, openingBalancePaise: 0, branchName: application.branchName, openedBy: req.session.user.email, openingChannel: "BRANCH_WALK_IN" } });
       await accountOpeningApplications().updateOne({ _id: application._id, status: "approving" }, { $set: { status: "approved", accountNumber: account.accountNumber, updatedAt: new Date() } });
       await audit(req.session.user, "DEMO_ACCOUNT_APPLICATION_APPROVED", application.reference + " / " + account.accountNumber);
       return res.json({ ok: true, status: "approved", accountNumber: account.accountNumber });
